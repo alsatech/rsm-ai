@@ -154,8 +154,8 @@ export default function ListaProductos({ ubicacionInicial, grupoInicial, recarga
     }
   }
 
+  // El formulario se queda abierto para capturar la siguiente entrada; solo se refresca el stock.
   const handleEntradaRapidaGuardada = () => {
-    setMostrarEntradaRapida(false)
     cargar()
     onProductoCreado?.()
   }
@@ -480,6 +480,7 @@ export default function ListaProductos({ ubicacionInicial, grupoInicial, recarga
         <FormularioProducto
           categorias={categorias}
           ubicaciones={ubicaciones}
+          ubicacionPreferida={grupoActivo?.ubicacion || ubicacion}
           onGuardar={handleCrearProducto}
           onCancelar={() => setMostrarFormulario(false)}
           guardando={guardando}

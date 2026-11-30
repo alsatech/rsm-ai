@@ -91,6 +91,27 @@ class GrupoMaterial(models.Model):
         return self.nombre
 
 
+class PersonaReserva(models.Model):
+    """Personal de la reserva que retira alimentos de la Alacena. No es un usuario del sistema:
+    la mayoría no inicia sesión, solo hay que poder registrar quién sacó la comida."""
+
+    nombre = models.CharField(max_length=100, unique=True)
+    activo = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['nombre']
+        verbose_name = 'Persona de la reserva'
+        verbose_name_plural = 'Personal de la reserva'
+
+    def __str__(self):
+        return self.nombre
+
+
+# Categoría cuyos productos cuentan como comida del personal aunque no estén en la Alacena.
+CATEGORIA_ALIMENTO_PERSONAL = 'Alimento de Personal'
+
+
 class Producto(models.Model):
     class UnidadMedida(models.TextChoices):
         PIEZA = 'pieza', 'Pieza'
@@ -146,6 +167,15 @@ class Producto(models.Model):
         return f'{self.codigo} — {self.descripcion}'
 
     @property
+    def es_alimento_personal(self):
+        """Comida del personal: todo lo de la Alacena o de la categoría 'Alimento de Personal'.
+        Sus salidas piden tiempo de comida y quién la retiró, en vez de proyecto/destino."""
+        return (
+            self.ubicacion.nombre == Ubicacion.Nombre.ALACENA
+            or self.categoria.nombre == CATEGORIA_ALIMENTO_PERSONAL
+        )
+
+    @property
     def en_stock_bajo(self):
         return self.stock_minimo is not None and self.stock_minimo > 0 and self.stock_actual <= self.stock_minimo
 
@@ -156,6 +186,11 @@ class MovimientoInventario(models.Model):
         SALIDA = 'salida', 'Salida'
         TRANSFERENCIA = 'transferencia', 'Transferencia'
         AJUSTE = 'ajuste', 'Ajuste'
+
+    class TiempoComida(models.TextChoices):
+        ALMUERZO = 'almuerzo', 'Almuerzo'
+        COMIDA = 'comida', 'Comida'
+        CENA = 'cena', 'Cena'
 
     producto = models.ForeignKey(Producto, on_delete=models.PROTECT, related_name='movimientos')
     tipo = models.CharField(max_length=15, choices=Tipo.choices)
@@ -182,6 +217,11 @@ class MovimientoInventario(models.Model):
         related_name='movimientos_combustible',
     )  # alternativa a 'vehiculo' para salidas de combustible que cargan un generador fijo (ej. Generador Azul)
     proyecto_referencia = models.CharField(max_length=200, blank=True)
+    # Solo en salidas de alimentos del personal (ver Producto.es_alimento_personal).
+    tiempo_comida = models.CharField(max_length=10, choices=TiempoComida.choices, blank=True)
+    retirado_por = models.ForeignKey(
+        PersonaReserva, null=True, blank=True, on_delete=models.PROTECT, related_name='retiros',
+    )
     solicitud = models.ForeignKey(
         'SolicitudMaterial',
         null=True,

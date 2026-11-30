@@ -3,7 +3,10 @@ import { useEffect, useState } from 'react'
 import { createMovimiento, getProductos } from '../../../api/inventario'
 import { getVehiculos } from '../../../api/flota'
 import { useToast } from '../../../hooks/useToast'
-import { SUGERENCIAS_USO, UNIDAD_LABELS, esProductoCombustible, extraerCodigoEscaneado } from '../constants'
+import {
+  SUGERENCIAS_USO, TIEMPO_COMIDA_LABELS, UNIDAD_LABELS, esProductoCombustible, extraerCodigoEscaneado,
+} from '../constants'
+import DatosSalidaAlimentos from './DatosSalidaAlimentos'
 import EscanerCodigo from './EscanerCodigo'
 
 const TIPOS_SIN_COMBUSTIBLE = new Set(['traila', 'plataforma', 'remolque'])
@@ -25,9 +28,13 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
   const [proyecto, setProyecto] = useState('')
   const [enResguardo, setEnResguardo] = useState(null) // null = sin contestar, true | false
   const [resguardoLugar, setResguardoLugar] = useState('')
+  const [tiempoComida, setTiempoComida] = useState('')
+  const [persona, setPersona] = useState(null)
   const [guardando, setGuardando] = useState(false)
 
   const esCombustible = esProductoCombustible(producto)
+  // Los alimentos solo preguntan comida y quién lo sacó (sin destino ni resguardo).
+  const esAlimento = Boolean(producto?.es_alimento_personal)
 
   useEffect(() => {
     getVehiculos()
@@ -58,6 +65,8 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
     setProyecto('')
     setEnResguardo(null)
     setResguardoLugar('')
+    setTiempoComida('')
+    setPersona(null)
     setPantalla('cantidad')
   }
 
@@ -89,7 +98,8 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
     })
   }
 
-  const destinoListo = esCombustible ? Boolean(vehiculo) : proyecto.trim().length > 0
+  let destinoListo = esCombustible ? Boolean(vehiculo) : proyecto.trim().length > 0
+  if (esAlimento) destinoListo = Boolean(tiempoComida && persona)
   const resguardoListo = enResguardo === false || (enResguardo === true && resguardoLugar.trim().length > 0)
 
   const handleGuardar = async () => {
@@ -99,11 +109,16 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
       fd.append('producto', producto.id)
       fd.append('tipo', 'salida')
       fd.append('cantidad', cantidad)
-      if (esCombustible && vehiculo) fd.append('vehiculo', vehiculo)
-      if (!esCombustible && proyecto.trim()) fd.append('proyecto_referencia', proyecto.trim())
-      if (enResguardo) {
-        fd.append('en_resguardo', 'true')
-        fd.append('resguardo_lugar', resguardoLugar.trim())
+      if (esAlimento) {
+        fd.append('tiempo_comida', tiempoComida)
+        fd.append('retirado_por', persona.id)
+      } else {
+        if (esCombustible && vehiculo) fd.append('vehiculo', vehiculo)
+        if (!esCombustible && proyecto.trim()) fd.append('proyecto_referencia', proyecto.trim())
+        if (enResguardo) {
+          fd.append('en_resguardo', 'true')
+          fd.append('resguardo_lugar', resguardoLugar.trim())
+        }
       }
 
       await createMovimiento(fd)
@@ -255,8 +270,41 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
     )
   }
 
+  // ── Pantalla 3 (alimentos): ¿para qué comida y quién? ───────────────────────
+  if (pantalla === 'destino' && esAlimento) {
+    contenido = (
+      <div className="rounded-2xl border border-border bg-card p-5">
+        <DatosSalidaAlimentos
+          tiempoComida={tiempoComida}
+          personaId={persona?.id}
+          onTiempoComida={setTiempoComida}
+          onPersona={setPersona}
+        />
+        <div className="mt-6 flex gap-3">
+          <button
+            type="button"
+            onClick={() => setPantalla('cantidad')}
+            style={{ minHeight: '56px' }}
+            className="flex-1 rounded-xl border border-border text-base text-text-secondary transition hover:border-text-secondary hover:text-text"
+          >
+            ← Atrás
+          </button>
+          <button
+            type="button"
+            onClick={() => setPantalla('confirmar')}
+            disabled={!destinoListo}
+            style={{ minHeight: '56px' }}
+            className="flex-1 rounded-xl bg-accent text-base font-bold text-highlight transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Siguiente →
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   // ── Pantalla 3: ¿para qué proyecto / vehículo? ──────────────────────────────
-  if (pantalla === 'destino') {
+  if (pantalla === 'destino' && !esAlimento) {
     contenido = (
       <div className="rounded-2xl border border-border bg-card p-5">
         <p className="mb-5 text-center text-2xl font-bold text-text">
@@ -416,9 +464,10 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
             {cantidad} {UNIDAD_LABELS[producto.unidad_medida]}
           </p>
           <p className="text-base text-text-secondary">
-            {esCombustible ? `🚙 ${vehiculoSeleccionado?.nombre ?? ''}` : `📍 ${proyecto}`}
+            {esAlimento && `🍽️ ${TIEMPO_COMIDA_LABELS[tiempoComida]} — lo sacó ${persona?.nombre}`}
+            {!esAlimento && (esCombustible ? `🚙 ${vehiculoSeleccionado?.nombre ?? ''}` : `📍 ${proyecto}`)}
           </p>
-          {enResguardo && (
+          {!esAlimento && enResguardo && (
             <p className="text-base font-semibold text-highlight">📦 Guardado en: {resguardoLugar}</p>
           )}
         </div>
@@ -435,7 +484,7 @@ export default function SalidaFacil({ onVolver, onGuardado }) {
           </button>
           <button
             type="button"
-            onClick={() => setPantalla('resguardo')}
+            onClick={() => setPantalla(esAlimento ? 'destino' : 'resguardo')}
             className="w-full py-1 text-center text-sm text-text-secondary hover:text-text"
           >
             ← Atrás

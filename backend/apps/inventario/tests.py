@@ -20,6 +20,7 @@ from .models import (
     GrupoMaterial,
     ItemSolicitud,
     MovimientoInventario,
+    PersonaReserva,
     Producto,
     RecepcionMaterial,
     RelacionCompras,
@@ -40,8 +41,8 @@ def crear_usuario(username, rol):
 
 
 def crear_producto(codigo='SM-TEST-001', stock_actual=10, stock_minimo=5, ubicacion=None):
-    categoria = CategoriaInventario.objects.first()
-    ubicacion = ubicacion or Ubicacion.objects.first()
+    categoria = CategoriaInventario.objects.get(nombre='Herramientas')
+    ubicacion = ubicacion or Ubicacion.objects.get(nombre='almacen')
     return Producto.objects.create(
         codigo=codigo,
         descripcion='Producto de prueba',
@@ -317,7 +318,7 @@ class InventarioAPITest(APITestCase):
         self.assertEqual(len(resp.data), 1)
 
     def test_filtro_por_ubicacion(self):
-        otra_ubicacion = Ubicacion.objects.exclude(pk=self.producto.ubicacion_id).first()
+        otra_ubicacion = Ubicacion.objects.get(nombre='hangar')
         otro_producto = crear_producto(codigo='SM-UBIC-001', ubicacion=otra_ubicacion)
 
         self._auth(self.campo)
@@ -503,6 +504,52 @@ class InventarioAPITest(APITestCase):
         self.assertEqual([f['codigo'] for f in filas], ['AL-T01'])
         self.assertEqual(filas[0]['comprar'], 1)
         self.assertEqual(filas[0]['consumo'], 3)
+
+    def test_historial_existencias_y_rango(self):
+        from datetime import date
+
+        alacena = Ubicacion.objects.get(nombre='alacena')
+        leche = crear_producto('AL-H01', stock_actual=7, ubicacion=alacena)
+        crear_producto('ALM-H01', stock_actual=4, ubicacion=Ubicacion.objects.get(nombre='almacen'))
+        for dia, antes, despues in ((3, 12, 9), (12, 9, 7)):
+            MovimientoInventario.objects.create(
+                producto=leche, tipo='salida', cantidad=antes - despues, stock_anterior=antes,
+                stock_resultante=despues, responsable=self.inventario, fecha_movimiento=date(2026, 11, dia),
+                uso_descripcion='Desayuno <personal> & visitas',
+            )
+        self._auth(self.inventario)
+        params = {'hasta': '2026-11-05', 'ubicacion': alacena.id}
+        resp = self.client.get('/api/v1/inventario/historial/existencias/', params)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        filas = {f['codigo']: f['existencia'] for f in resp.data}
+        self.assertEqual(filas['AL-H01'], 9)
+        self.assertNotIn('ALM-H01', filas)
+
+        resp = self.client.get('/api/v1/inventario/movimientos/', {'desde': '2026-11-01', 'hasta': '2026-11-05'})
+        self.assertEqual([m['fecha_movimiento'] for m in resp.data], ['2026-11-03'])
+
+        for secciones in ('', 'existencias', 'entrada,salida'):
+            resp = self.client.get('/api/v1/inventario/historial/pdf/', {
+                'desde': '2026-11-01', 'hasta': '2026-11-15', 'ubicacion': alacena.id, 'secciones': secciones,
+            })
+            self.assertEqual(resp.status_code, status.HTTP_200_OK)
+            self.assertTrue(resp.content.startswith(b'%PDF'))
+
+    def test_historial_valida_parametros_y_permiso(self):
+        self._auth(self.inventario)
+        for url, params in (
+            ('historial/pdf/', {'desde': '2026-11-15', 'hasta': '2026-11-01'}),
+            ('historial/pdf/', {'secciones': 'otra'}),
+            ('historial/pdf/', {'ubicacion': 'abc'}),
+            ('historial/existencias/', {'hasta': '2026-02-30'}),
+            ('movimientos/', {'desde': 'ayer'}),
+        ):
+            resp = self.client.get(f'/api/v1/inventario/{url}', params)
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST, (url, params))
+        self._auth(self.campo)
+        for url in ('historial/pdf/', 'historial/existencias/'):
+            resp = self.client.get(f'/api/v1/inventario/{url}')
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_todos_los_roles_ven_productos(self):
         for user in (self.campo, self.inventario, self.operaciones, self.admin, self.superadmin):
@@ -1529,7 +1576,7 @@ class SalidaCombustibleAPITest(APITestCase):
             codigo='SM-TEST-COMB',
             descripcion='Gasolina de prueba',
             categoria=CategoriaInventario.objects.get(nombre='Combustibles'),
-            ubicacion=Ubicacion.objects.first(),
+            ubicacion=Ubicacion.objects.get(nombre='hangar'),
             stock_actual=100,
             unidad_medida='litro',
         )
@@ -1648,3 +1695,102 @@ class SiguienteCodigoAPITest(APITestCase):
         # Cada ubicación lleva su propia serie.
         resp = self.client.get(f'/api/v1/inventario/productos/siguiente-codigo/?ubicacion={alacena.id}')
         self.assertEqual(resp.data['siguiente_codigo'], 'AL-001')
+
+
+class SalidaAlimentosAPITest(APITestCase):
+    """Salidas de comida del personal: piden tiempo de comida y quién la retiró."""
+
+    def setUp(self):
+        self.campo = crear_usuario('chino_comida', 'campo')
+        self.inventario = crear_usuario('yajaira_comida', 'inventario')
+        alacena = Ubicacion.objects.get(nombre='alacena')
+        self.producto = crear_producto(codigo='AL-900', ubicacion=alacena)
+        self.persona = PersonaReserva.objects.get(nombre='Cristo')
+
+    def _auth(self, user):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(user)}')
+
+    def _salida(self, **extra):
+        data = {'producto': self.producto.id, 'tipo': 'salida', 'cantidad': '1.00', **extra}
+        return self.client.post('/api/v1/inventario/movimientos/', data, format='multipart')
+
+    def test_personal_precargado(self):
+        self.assertEqual(PersonaReserva.objects.count(), 7)
+
+    def test_salida_sin_datos_de_comida_falla(self):
+        self._auth(self.campo)
+        resp = self._salida()
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('tiempo_comida', resp.data)
+        self.assertIn('retirado_por', resp.data)
+
+    def test_salida_registra_comida_y_persona(self):
+        self._auth(self.campo)
+        resp = self._salida(tiempo_comida='cena', retirado_por=self.persona.id)
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        self.assertEqual(resp.data['uso_descripcion'], 'Cena')
+        self.assertEqual(resp.data['retirado_por_detalle']['nombre'], 'Cristo')
+
+    def test_alta_de_personal_y_duplicado(self):
+        self._auth(self.inventario)
+        url = '/api/v1/inventario/personal/'
+        self.assertEqual(self.client.post(url, {'nombre': 'Chuy'}).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.client.post(url, {'nombre': ' chuy '}).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_campo_no_puede_dar_de_alta_personal(self):
+        self._auth(self.campo)
+        resp = self.client.post('/api/v1/inventario/personal/', {'nombre': 'Otro'})
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class FechaMovimientoAPITest(APITestCase):
+    """Solo Administración (administrador/superadmin) puede cambiar la fecha de una salida."""
+
+    def setUp(self):
+        self.producto = crear_producto(codigo='ALM-900')
+        self.ayer = timezone.localdate() - datetime.timedelta(days=1)
+
+    def _salida(self, rol, fecha):
+        usuario = crear_usuario(f'{rol}_fecha', rol)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(usuario)}')
+        return self.client.post('/api/v1/inventario/movimientos/', {
+            'producto': self.producto.id, 'tipo': 'salida', 'cantidad': '1.00',
+            'fecha_movimiento': fecha.isoformat(),
+        }, format='multipart')
+
+    def test_administrador_registra_con_fecha_anterior(self):
+        resp = self._salida('administrador', self.ayer)
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
+        self.assertEqual(resp.data['fecha_movimiento'], self.ayer.isoformat())
+
+    def test_campo_no_puede_cambiar_fecha(self):
+        self.assertEqual(self._salida('campo', self.ayer).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_inventario_no_puede_cambiar_fecha(self):
+        self.assertEqual(self._salida('inventario', self.ayer).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_fecha_futura_no_permitida(self):
+        manana = timezone.localdate() + datetime.timedelta(days=1)
+        self.assertEqual(self._salida('superadmin', manana).status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ListaComprasExcluidosAPITest(APITestCase):
+    def setUp(self):
+        usuario = crear_usuario('yajaira_lista', 'inventario')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(usuario)}')
+        alacena = Ubicacion.objects.get(nombre='alacena')
+        self.producto = crear_producto(codigo='AL-901', stock_actual=0, stock_minimo=3, ubicacion=alacena)
+
+    def test_filas_incluyen_producto(self):
+        resp = self.client.get('/api/v1/inventario/lista-compras/filas/')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn(self.producto.id, [fila['producto'] for fila in resp.data])
+
+    def test_pdf_con_excluidos(self):
+        resp = self.client.get('/api/v1/inventario/lista-compras/', {'excluidos': str(self.producto.id)})
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp['Content-Type'], 'application/pdf')
+
+    def test_excluidos_invalidos(self):
+        resp = self.client.get('/api/v1/inventario/lista-compras/', {'excluidos': 'abc'})
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)

@@ -25,6 +25,7 @@ from .models import (
     GrupoMaterial,
     ItemRecepcion,
     MovimientoInventario,
+    PersonaReserva,
     Producto,
     RecepcionMaterial,
     RelacionCompras,
@@ -52,7 +53,14 @@ from .permissions import (
     PuedeVerReportesCompletos,
     ROLES_REPORTES_COMPLETOS,
 )
-from .reportes import generar_pdf_lista_compras, generar_pdf_reporte_diario
+from .reportes import (
+    SECCIONES_HISTORIAL,
+    calcular_existencias,
+    calcular_lista_compras,
+    generar_pdf_historial,
+    generar_pdf_lista_compras,
+    generar_pdf_reporte_diario,
+)
 from .serializers import (
     AutorizarSolicitudSerializer,
     CancelarMovimientoSerializer,
@@ -63,6 +71,7 @@ from .serializers import (
     GeneradorResumenSerializer,
     GrupoMaterialSerializer,
     MovimientoInventarioSerializer,
+    PersonaReservaSerializer,
     ProductoSerializer,
     RecepcionMaterialSerializer,
     RechazarSolicitudSerializer,
@@ -84,6 +93,19 @@ class UbicacionListView(generics.ListAPIView):
     serializer_class = UbicacionSerializer
     queryset = Ubicacion.objects.all()
     permission_classes = [IsAuthenticated]
+
+
+class PersonaReservaListCreateView(generics.ListCreateAPIView):
+    """GET /personal/ — personal activo, para elegir quién sacó alimentos.
+    POST /personal/ — alta (Inventario/Administrador/Superadmin)."""
+
+    serializer_class = PersonaReservaSerializer
+    queryset = PersonaReserva.objects.filter(activo=True)
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated(), PuedeGestionarCatalogo()]
+        return [IsAuthenticated()]
 
 
 class GrupoMaterialListCreateView(generics.ListCreateAPIView):
@@ -296,11 +318,33 @@ class ProductoMovimientosView(APIView):
 
     def get(self, request, pk):
         producto = get_object_or_404(Producto, pk=pk)
-        movimientos = producto.movimientos.select_related('producto', 'responsable', 'validado_por', 'compra')
+        movimientos = producto.movimientos.select_related(
+            'producto', 'responsable', 'validado_por', 'compra', 'retirado_por',
+        )
         if request.user.rol not in ROLES_REPORTES_COMPLETOS:
             movimientos = movimientos.filter(responsable=request.user)
         serializer = MovimientoInventarioSerializer(movimientos, many=True, context={'request': request})
         return Response(serializer.data)
+
+
+def _fecha_param(valor, campo):
+    try:
+        fecha = parse_date(valor)
+    except ValueError:  # formato correcto pero fecha imposible, ej. 2026-02-30
+        fecha = None
+    if fecha is None:
+        raise ValidationError({campo: 'Fecha inválida, usa formato YYYY-MM-DD.'})
+    return fecha
+
+
+def _ubicacion_param(request):
+    """Ubicación pedida en ?ubicacion=, o None si se piden todas."""
+    valor = request.query_params.get('ubicacion')
+    if not valor:
+        return None
+    if not valor.isdigit():
+        raise ValidationError({'ubicacion': 'Ubicación inválida.'})
+    return get_object_or_404(Ubicacion, pk=valor)
 
 
 class MovimientoListCreateView(generics.ListCreateAPIView):
@@ -312,7 +356,9 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        qs = MovimientoInventario.objects.select_related('producto', 'responsable', 'validado_por', 'compra')
+        qs = MovimientoInventario.objects.select_related(
+            'producto__categoria', 'producto__ubicacion', 'responsable', 'validado_por', 'compra', 'retirado_por',
+        )
         user = self.request.user
 
         if user.rol in ROLES_REPORTES_COMPLETOS:
@@ -338,6 +384,9 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
             qs = qs.filter(responsable_id=responsable)
         if fecha:
             qs = qs.filter(fecha_movimiento=fecha)
+        for param, lookup in (('desde', 'fecha_movimiento__gte'), ('hasta', 'fecha_movimiento__lte')):
+            if p.get(param):
+                qs = qs.filter(**{lookup: _fecha_param(p[param], param)})
         if ubicacion:
             # Filtra por la ubicación ACTUAL del producto (no hay snapshot histórico de
             # ubicación por movimiento) — suficiente para lo que se pidió: ver qué entró/salió
@@ -453,33 +502,95 @@ class ReporteDiarioView(APIView):
         return response
 
 
-class ListaComprasView(APIView):
-    """GET /lista-compras/?desde=YYYY-MM-DD&hasta=YYYY-MM-DD — PDF de lo que hay que comprar en
-    Alacena (stock mínimo − existencia al cierre de `hasta`). Si falta `hasta`, usa hoy; si falta
-    `desde`, usa `hasta` (un solo día)."""
+class ListaComprasFilasView(APIView):
+    """GET /lista-compras/filas/?desde=&hasta= — las mismas filas del PDF en JSON, para que
+    Yajaira marque cuáles no se van a comprar antes de descargarlo."""
     permission_classes = [IsAuthenticated, PuedeVerReportesCompletos]
 
     def get(self, request):
-        hoy = timezone.localdate()
-        errores = {}
-        valores = {}
-        for campo, defecto in (('hasta', hoy), ('desde', None)):
-            crudo = request.query_params.get(campo)
-            if crudo:
-                valores[campo] = parse_date(crudo)
-                if valores[campo] is None:
-                    errores[campo] = 'Fecha inválida, usa formato YYYY-MM-DD.'
-            else:
-                valores[campo] = defecto
+        desde, hasta, errores = _rango_lista_compras(request)
         if errores:
             return Response(errores, status=status.HTTP_400_BAD_REQUEST)
-        hasta = valores['hasta']
-        desde = valores['desde'] or hasta
-        if desde > hasta:
-            return Response({'desde': 'La fecha inicial no puede ser posterior a la final.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(calcular_lista_compras(desde, hasta))
 
-        response = HttpResponse(generar_pdf_lista_compras(desde, hasta), content_type='application/pdf')
+
+def _rango_lista_compras(request):
+    """Regresa (desde, hasta, errores). Si falta `hasta` usa hoy; si falta `desde`, usa `hasta`."""
+    errores = {}
+    valores = {}
+    for campo, defecto in (('hasta', timezone.localdate()), ('desde', None)):
+        crudo = request.query_params.get(campo)
+        if crudo:
+            try:
+                valores[campo] = _fecha_param(crudo, campo)
+            except ValidationError:
+                errores[campo] = 'Fecha inválida, usa formato YYYY-MM-DD.'
+        else:
+            valores[campo] = defecto
+    if errores:
+        return None, None, errores
+    hasta = valores['hasta']
+    desde = valores['desde'] or hasta
+    if desde > hasta:
+        return None, None, {'desde': 'La fecha inicial no puede ser posterior a la final.'}
+    return desde, hasta, None
+
+
+class ListaComprasView(APIView):
+    """GET /lista-compras/?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&excluidos=1,2 — PDF de lo que hay
+    que comprar en Alacena (stock mínimo − existencia al cierre de `hasta`). `excluidos` son los
+    ids de producto marcados como "no se comprará": salen en rojo."""
+    permission_classes = [IsAuthenticated, PuedeVerReportesCompletos]
+
+    def get(self, request):
+        desde, hasta, errores = _rango_lista_compras(request)
+        if errores:
+            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            excluidos = {int(i) for i in request.query_params.get('excluidos', '').split(',') if i}
+        except ValueError:
+            return Response({'excluidos': 'Lista de productos inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        response = HttpResponse(
+            generar_pdf_lista_compras(desde, hasta, excluidos), content_type='application/pdf',
+        )
         response['Content-Disposition'] = f'attachment; filename="lista_compras_alacena_{desde.isoformat()}_{hasta.isoformat()}.pdf"'
+        return response
+
+
+class ExistenciasView(APIView):
+    """GET /historial/existencias/?hasta=YYYY-MM-DD&ubicacion=id — existencia de cada producto
+    al cierre de `hasta` (hoy si se omite)."""
+    permission_classes = [IsAuthenticated, PuedeVerReportesCompletos]
+
+    def get(self, request):
+        hasta_str = request.query_params.get('hasta')
+        hasta = _fecha_param(hasta_str, 'hasta') if hasta_str else timezone.localdate()
+        ubicacion = _ubicacion_param(request)
+        return Response(calcular_existencias(hasta, ubicacion.id if ubicacion else None))
+
+
+class HistorialPDFView(APIView):
+    """GET /historial/pdf/?desde=&hasta=&secciones=entrada,salida,ajuste,existencias&ubicacion=id
+    — PDF por rango de fechas con las secciones elegidas (todas si se omite `secciones`)."""
+    permission_classes = [IsAuthenticated, PuedeVerReportesCompletos]
+
+    def get(self, request):
+        desde, hasta, errores = _rango_lista_compras(request)
+        if errores:
+            return Response(errores, status=status.HTTP_400_BAD_REQUEST)
+        crudo = request.query_params.get('secciones')
+        secciones = set(crudo.split(',')) if crudo else set(SECCIONES_HISTORIAL)
+        if not secciones <= set(SECCIONES_HISTORIAL):
+            return Response({'secciones': 'Sección inválida.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        response = HttpResponse(
+            generar_pdf_historial(desde, hasta, secciones, _ubicacion_param(request), request),
+            content_type='application/pdf',
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="inventario_{desde.isoformat()}_{hasta.isoformat()}.pdf"'
+        )
         return response
 
 

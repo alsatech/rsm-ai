@@ -24,6 +24,9 @@ export const cancelarMovimiento = (id, data) => api.patch(`/api/v1/inventario/mo
 export const cerrarResguardo = (id, data) =>
   api.patch(`/api/v1/inventario/movimientos/${id}/cerrar-resguardo/`, data)
 
+export const getPersonal = () => api.get('/api/v1/inventario/personal/')
+export const createPersona = (data) => api.post('/api/v1/inventario/personal/', data)
+
 export const getCategorias = () => api.get('/api/v1/inventario/categorias/')
 export const getUbicaciones = () => api.get('/api/v1/inventario/ubicaciones/')
 
@@ -34,10 +37,15 @@ export const updateGrupoMaterial = (id, data) => api.patch(`/api/v1/inventario/g
 export const deleteGrupoMaterial = (id) => api.delete(`/api/v1/inventario/grupos-material/${id}/`)
 export const getAlertasStock = () => api.get('/api/v1/inventario/alertas-stock/')
 export const getResumenInventario = () => api.get('/api/v1/inventario/resumen/')
-export const getReporteDiario = (params) =>
-  api.get('/api/v1/inventario/reporte-diario/', { params, responseType: 'blob' })
+export const getExistencias = (params) =>
+  api.get('/api/v1/inventario/historial/existencias/', { params })
+export const getHistorialPDF = (params) =>
+  api.get('/api/v1/inventario/historial/pdf/', { params, responseType: 'blob' })
 export const getListaCompras = (params) =>
   api.get('/api/v1/inventario/lista-compras/', { params, responseType: 'blob' })
+
+export const getListaComprasFilas = (params) =>
+  api.get('/api/v1/inventario/lista-compras/filas/', { params })
 
 // Adquisiciones — Protocolo de Adquisición, Recepción y Envío de Material (RSM, junio 2026)
 export const getSolicitudes = (params) => api.get('/api/v1/inventario/solicitudes/', { params })

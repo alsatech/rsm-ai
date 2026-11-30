@@ -8,7 +8,7 @@ const inputClass =
   'w-full rounded-lg border border-border bg-bg px-4 py-3 text-base text-text outline-none focus:border-highlight'
 const labelClass = 'mb-1 block text-sm font-medium text-text-secondary'
 
-function estadoInicial(producto, categorias, ubicaciones) {
+function estadoInicial(producto, categorias, ubicaciones, ubicacionPreferida) {
   if (producto) {
     return {
       codigo: producto.codigo,
@@ -26,7 +26,7 @@ function estadoInicial(producto, categorias, ubicaciones) {
     codigo: '',
     descripcion: '',
     categoria: categorias[0]?.id ?? '',
-    ubicacion: ubicaciones[0]?.id ?? '',
+    ubicacion: ubicacionPreferida || (ubicaciones[0]?.id ?? ''),
     unidad_medida: 'pieza',
     stock_minimo: '',
     costo_unitario: '',
@@ -38,10 +38,12 @@ function estadoInicial(producto, categorias, ubicaciones) {
 // Reutilizado para crear y editar: en alta sugiere el siguiente código disponible (Yajaira ya
 // no tiene que adivinar con cuál seguir) y en edición permite ajustar el stock aparte, con
 // motivo, para que la corrección quede en el historial del producto (ver AjustarStockView).
-export default function FormularioProducto({ producto, categorias, ubicaciones, onGuardar, onCancelar, guardando }) {
+export default function FormularioProducto({
+  producto, categorias, ubicaciones, ubicacionPreferida, onGuardar, onCancelar, guardando,
+}) {
   const { showToast } = useToast()
   const esEdicion = Boolean(producto)
-  const [form, setForm] = useState(() => estadoInicial(producto, categorias, ubicaciones))
+  const [form, setForm] = useState(() => estadoInicial(producto, categorias, ubicaciones, ubicacionPreferida))
   const [codigoSugerido, setCodigoSugerido] = useState('')
   const [mostrarAjusteStock, setMostrarAjusteStock] = useState(false)
   const [stockNuevo, setStockNuevo] = useState(producto?.stock_actual ?? '')
@@ -50,17 +52,30 @@ export default function FormularioProducto({ producto, categorias, ubicaciones, 
   const [stockActual, setStockActual] = useState(producto?.stock_actual ?? 0)
 
   // Cada ubicación tiene su propia serie (AL-001, HNG-001…): al elegir o cambiar la ubicación
-  // se vuelve a pedir el siguiente código, salvo que Yajaira ya lo haya escrito a mano.
+  // el código anterior se descarta y se pide el siguiente de la nueva serie. `vigente` ignora la
+  // respuesta de una ubicación que ya no está elegida (con internet lento llegaba tarde y dejaba
+  // el código de otro almacén).
   useEffect(() => {
-    if (esEdicion || !form.ubicacion) return
+    if (esEdicion || !form.ubicacion) return undefined
+    let vigente = true
     getSiguienteCodigoProducto(form.ubicacion)
       .then(({ data }) => {
-        setForm((prev) => (prev.codigo && prev.codigo !== codigoSugerido ? prev : { ...prev, codigo: data.siguiente_codigo }))
+        if (!vigente) return
         setCodigoSugerido(data.siguiente_codigo)
+        setForm((prev) => (prev.codigo ? prev : { ...prev, codigo: data.siguiente_codigo }))
       })
-      .catch(() => {})
+      .catch(() => {
+        if (vigente) showToast('No se pudo sugerir el código. Escríbelo a mano.', 'alerta')
+      })
+    return () => { vigente = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.ubicacion])
+
+  const handleUbicacion = (e) => {
+    const ubicacion = e.target.value
+    setCodigoSugerido('')
+    setForm((prev) => ({ ...prev, ubicacion, codigo: '' }))
+  }
 
   const handleChange = (campo) => (e) => setForm((prev) => ({ ...prev, [campo]: e.target.value }))
 
@@ -178,7 +193,7 @@ export default function FormularioProducto({ producto, categorias, ubicaciones, 
             </div>
             <div>
               <label className={labelClass} htmlFor="ubicacion">Ubicación *</label>
-              <select id="ubicacion" required disabled={esEdicion} value={form.ubicacion} onChange={handleChange('ubicacion')} className={inputClass}>
+              <select id="ubicacion" required disabled={esEdicion} value={form.ubicacion} onChange={handleUbicacion} className={inputClass}>
                 {ubicaciones.map((u) => (
                   <option key={u.id} value={u.id}>{UBICACION_LABELS[u.nombre] ?? u.nombre_display}</option>
                 ))}

@@ -9,6 +9,7 @@ from .models import (
     ItemRecepcion,
     ItemSolicitud,
     MovimientoInventario,
+    PersonaReserva,
     Producto,
     RecepcionMaterial,
     RelacionCompras,
@@ -27,6 +28,13 @@ class CategoriaInventarioAdmin(admin.ModelAdmin):
 @admin.register(Ubicacion)
 class UbicacionAdmin(admin.ModelAdmin):
     list_display = ('nombre', 'descripcion')
+
+
+@admin.register(PersonaReserva)
+class PersonaReservaAdmin(admin.ModelAdmin):
+    list_display = ('nombre', 'activo')
+    list_editable = ('activo',)
+    search_fields = ('nombre',)
 
 
 @admin.register(GrupoMaterial)

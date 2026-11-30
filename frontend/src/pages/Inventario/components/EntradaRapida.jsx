@@ -21,6 +21,7 @@ export default function EntradaRapida({ ubicaciones, onGuardado, onCerrar }) {
   const [cantidad, setCantidad] = useState('')
   const [notas, setNotas] = useState('')
   const [guardando, setGuardando] = useState(false)
+  const [registradas, setRegistradas] = useState([])
 
   useEffect(() => {
     if (!ubicacionId || productoSeleccionado || busqueda.trim().length < 2) {
@@ -48,6 +49,12 @@ export default function EntradaRapida({ ubicaciones, onGuardado, onCerrar }) {
         notas,
       })
       showToast('✅ Entrada registrada', 'exito')
+      const unidad = UNIDAD_LABELS[productoSeleccionado.unidad_medida]
+      setRegistradas((prev) => [...prev, `${productoSeleccionado.descripcion}: +${cantidad} ${unidad}`])
+      // Se conserva la ubicación para capturar el siguiente material.
+      setProductoSeleccionado(null)
+      setCantidad('')
+      setNotas('')
       onGuardado?.()
     } catch {
       showToast('No se pudo registrar la entrada.', 'error')
@@ -66,6 +73,15 @@ export default function EntradaRapida({ ubicaciones, onGuardado, onCerrar }) {
         <p className="mb-4 text-xs text-text-secondary">Material que ya tienes en la mano — sin factura ni proveedor.</p>
 
         <form onSubmit={handleSubmit} className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
+          {registradas.length > 0 && (
+            <div className="rounded-lg border border-highlight/40 bg-highlight/10 px-4 py-3 text-sm text-highlight">
+              <p className="font-bold">Registradas ({registradas.length}) — puedes capturar otra:</p>
+              {registradas.map((linea, i) => (
+                <p key={i}>✓ {linea}</p>
+              ))}
+            </div>
+          )}
+
           <div>
             <label className={labelClass} htmlFor="ubicacion-entrada-rapida">1. ¿A qué ubicación va a entrar?</label>
             <select
@@ -185,7 +201,7 @@ export default function EntradaRapida({ ubicaciones, onGuardado, onCerrar }) {
               style={{ minHeight: '52px' }}
               className="flex-1 rounded-xl border border-border text-text-secondary transition hover:border-text-secondary hover:text-text"
             >
-              Cancelar
+              {registradas.length > 0 ? 'Terminar' : 'Cancelar'}
             </button>
             <button
               type="submit"

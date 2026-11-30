@@ -76,6 +76,7 @@ export default function Inventario() {
     }
     setProductoPreseleccionado(producto)
     setVista('movimiento')
+    window.scrollTo(0, 0)
   }
 
   const handleVolver = () => {
@@ -91,24 +92,49 @@ export default function Inventario() {
     setVista('adquisiciones')
   }
 
-  const handleGuardado = () => {
-    setVista(vistaInicio)
-    setProductoPreseleccionado(null)
-    setRecargar((r) => r + 1)
-  }
+  // Guardar un movimiento solo refresca datos: la pantalla no se cierra sola.
+  const handleGuardado = () => setRecargar((r) => r + 1)
 
-  if (vista === 'movimiento') {
+  const wizard = vista === 'movimiento' && (
+    <WizardMovimiento
+      productoPreseleccionado={productoPreseleccionado}
+      onVolver={() => setVista(productoPreseleccionado ? 'lista' : vistaInicio)}
+      onGuardado={handleGuardado}
+    />
+  )
+
+  // La lista sigue montada (oculta) mientras se registra un movimiento abierto desde ella, para
+  // regresar con la misma ubicación, grupo y búsqueda.
+  if (vista === 'lista' || (vista === 'movimiento' && productoPreseleccionado)) {
     return (
-      <WizardMovimiento
-        productoPreseleccionado={productoPreseleccionado}
-        onVolver={() => setVista(productoPreseleccionado ? 'lista' : vistaInicio)}
-        onGuardado={handleGuardado}
-      />
+      <>
+        {wizard}
+        <div hidden={vista !== 'lista'}>
+          <ListaProductos
+            ubicacionInicial={ubicacionFiltro}
+            grupoInicial={grupoFiltro}
+            recargar={recargar}
+            onVolver={handleVolver}
+            onNuevoMovimiento={handleNuevoMovimiento}
+            onProductoCreado={() => setRecargar((r) => r + 1)}
+          />
+        </div>
+      </>
     )
   }
 
+  if (wizard) return wizard
+
   if (vista === 'salida-facil') {
-    return <SalidaFacil onVolver={handleVolver} onGuardado={handleGuardado} />
+    return (
+      <SalidaFacil
+        onVolver={handleVolver}
+        onGuardado={() => {
+          handleGuardado()
+          handleVolver()
+        }}
+      />
+    )
   }
 
   if (vista === 'cancelacion' && puedeCancelar) {
@@ -145,19 +171,6 @@ export default function Inventario() {
           <VistaAdquisiciones onVolver={handleVolver} prefill={productoParaSolicitud} />
         </div>
       </div>
-    )
-  }
-
-  if (vista === 'lista') {
-    return (
-      <ListaProductos
-        ubicacionInicial={ubicacionFiltro}
-        grupoInicial={grupoFiltro}
-        recargar={recargar}
-        onVolver={handleVolver}
-        onNuevoMovimiento={handleNuevoMovimiento}
-        onProductoCreado={() => setRecargar((r) => r + 1)}
-      />
     )
   }
 

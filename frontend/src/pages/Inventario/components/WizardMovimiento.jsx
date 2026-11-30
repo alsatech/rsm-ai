@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { createMovimiento, getGeneradoresInventario } from '../../../api/inventario'
 import { getUsuarios, getVehiculos } from '../../../api/flota'
 import { useToast } from '../../../hooks/useToast'
-import { UNIDAD_LABELS, esProductoCombustible } from '../constants'
+import { UNIDAD_LABELS, esProductoCombustible, hoyLocalISO } from '../constants'
 import Paso1Producto from './Paso1Producto'
 import Paso2Detalle from './Paso2Detalle'
 import Paso3Confirmar from './Paso3Confirmar'
@@ -30,6 +30,10 @@ function estadoInicial(producto) {
     notas: '',
     en_resguardo: false,      // true = el material no se usa todo hoy, queda guardado en algún lugar
     resguardo_lugar: '',
+    tiempo_comida: '',        // solo alimentos del personal
+    retirado_por: null,
+    retirado_por_nombre: '',
+    fecha_movimiento: hoyLocalISO(), // solo Administración puede cambiarla
   }
 }
 
@@ -39,6 +43,7 @@ export default function WizardMovimiento({ productoPreseleccionado, onVolver, on
   const [productoSeleccionado, setProductoSeleccionado] = useState(productoPreseleccionado ?? null)
   const [form, setForm] = useState(() => estadoInicial(productoPreseleccionado))
   const [guardando, setGuardando] = useState(false)
+  const [confirmacion, setConfirmacion] = useState('') // texto de éxito: muestra la pantalla "listo"
   const [vehiculos, setVehiculos] = useState([])
   const [generadores, setGeneradores] = useState([])
   const [usuarios, setUsuarios] = useState([])
@@ -64,7 +69,11 @@ export default function WizardMovimiento({ productoPreseleccionado, onVolver, on
   // En salidas de combustible hay que elegir un destino: vehículo o generador.
   const vehiculoObligatorioOk = !esCombustible || Boolean(form.vehiculo || form.generador)
   const resguardoObligatorioOk = !form.en_resguardo || form.resguardo_lugar.trim().length > 0
-  const puedeAvanzar2 = cantidadValida && vehiculoObligatorioOk && resguardoObligatorioOk
+  const esAlimento = Boolean(productoSeleccionado?.es_alimento_personal)
+  const datosDestinoOk = esAlimento
+    ? Boolean(form.tiempo_comida && form.retirado_por)
+    : vehiculoObligatorioOk && resguardoObligatorioOk
+  const puedeAvanzar2 = cantidadValida && datosDestinoOk && Boolean(form.fecha_movimiento)
 
   const cantidad = Number(form.cantidad) || 0
   const stockActual = Number(productoSeleccionado?.stock_actual) || 0
@@ -77,21 +86,29 @@ export default function WizardMovimiento({ productoPreseleccionado, onVolver, on
       fd.append('producto', form.producto)
       fd.append('tipo', form.tipo)
       fd.append('cantidad', form.cantidad)
-      if (form.responsable) fd.append('responsable', form.responsable)
-      if (form.uso_descripcion) fd.append('uso_descripcion', form.uso_descripcion)
-      if (form.vehiculo) fd.append('vehiculo', form.vehiculo)
-      if (form.generador) fd.append('generador', form.generador)
-      if (form.proyecto_referencia) fd.append('proyecto_referencia', form.proyecto_referencia)
+      if (form.fecha_movimiento !== hoyLocalISO()) fd.append('fecha_movimiento', form.fecha_movimiento)
       if (form.notas) fd.append('notas', form.notas)
-      if (form.en_resguardo) {
-        fd.append('en_resguardo', 'true')
-        fd.append('resguardo_lugar', form.resguardo_lugar)
+      if (esAlimento) {
+        fd.append('tiempo_comida', form.tiempo_comida)
+        fd.append('retirado_por', form.retirado_por)
+      } else {
+        if (form.responsable) fd.append('responsable', form.responsable)
+        if (form.uso_descripcion) fd.append('uso_descripcion', form.uso_descripcion)
+        if (form.vehiculo) fd.append('vehiculo', form.vehiculo)
+        if (form.generador) fd.append('generador', form.generador)
+        if (form.proyecto_referencia) fd.append('proyecto_referencia', form.proyecto_referencia)
+        if (form.en_resguardo) {
+          fd.append('en_resguardo', 'true')
+          fd.append('resguardo_lugar', form.resguardo_lugar)
+        }
       }
 
       await createMovimiento(fd)
 
       const unidad = UNIDAD_LABELS[productoSeleccionado?.unidad_medida]
+      const texto = `${productoSeleccionado.descripcion} — Stock actual: ${stockResultante} ${unidad}`
       showToast(`✅ Salida registrada — Stock actual: ${stockResultante} ${unidad}`, 'exito')
+      setConfirmacion(texto)
       onGuardado?.()
     } catch (err) {
       const mensaje = Object.values(err?.response?.data ?? {})[0]?.[0] || 'No se pudo registrar el movimiento.'
@@ -99,6 +116,43 @@ export default function WizardMovimiento({ productoPreseleccionado, onVolver, on
     } finally {
       setGuardando(false)
     }
+  }
+
+  const otraSalida = () => {
+    setProductoSeleccionado(null)
+    setForm(estadoInicial(null))
+    setConfirmacion('')
+    setPaso(1)
+  }
+
+  if (confirmacion) {
+    return (
+      <div className="min-h-svh bg-bg px-4 py-10">
+        <div className="mx-auto max-w-md rounded-2xl border border-border bg-card p-5 text-center">
+          <p className="mb-2 text-5xl">✅</p>
+          <p className="mb-2 text-2xl font-bold text-text">Salida registrada</p>
+          <p className="mb-6 text-sm text-text-secondary">{confirmacion}</p>
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={otraSalida}
+              style={{ minHeight: '64px' }}
+              className="w-full rounded-2xl bg-accent text-lg font-bold text-highlight transition active:scale-95"
+            >
+              ➕ Registrar otra salida
+            </button>
+            <button
+              type="button"
+              onClick={onVolver}
+              style={{ minHeight: '56px' }}
+              className="w-full rounded-xl border border-border text-base text-text-secondary transition hover:border-text-secondary hover:text-text"
+            >
+              Terminar
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (

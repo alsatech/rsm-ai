@@ -1,4 +1,4 @@
-import { UNIDAD_LABELS, esProductoCombustible } from '../constants'
+import { TIEMPO_COMIDA_LABELS, UNIDAD_LABELS, esProductoCombustible, hoyLocalISO } from '../constants'
 
 export default function Paso3Confirmar({
   form, productoSeleccionado, stockResultante, guardando, onGuardar, vehiculos = [], generadores = [],
@@ -11,6 +11,8 @@ export default function Paso3Confirmar({
     stockResultante <= Number(productoSeleccionado.stock_minimo)
 
   const esCombustible = esProductoCombustible(productoSeleccionado)
+  const esAlimento = Boolean(productoSeleccionado?.es_alimento_personal)
+  const fechaAnterior = form.fecha_movimiento !== hoyLocalISO()
   const vehiculoSeleccionado = esCombustible
     ? vehiculos.find((v) => Number(v.id) === Number(form.vehiculo))
     : null
@@ -36,6 +38,26 @@ export default function Paso3Confirmar({
             <span className="text-text-secondary">Cantidad</span>
             <span className="font-mono font-semibold text-text">{form.cantidad} {unidad}</span>
           </div>
+          {fechaAnterior && (
+            <div className="flex justify-between">
+              <span className="text-text-secondary">Fecha</span>
+              <span className="font-semibold text-warning">
+                {new Date(`${form.fecha_movimiento}T00:00:00`).toLocaleDateString('es-MX')}
+              </span>
+            </div>
+          )}
+          {esAlimento && (
+            <>
+              <div className="flex justify-between">
+                <span className="text-text-secondary">Para</span>
+                <span className="font-semibold text-text">{TIEMPO_COMIDA_LABELS[form.tiempo_comida]}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-text-secondary">Lo sacó</span>
+                <span className="font-semibold text-text">{form.retirado_por_nombre}</span>
+              </div>
+            </>
+          )}
           {vehiculoSeleccionado && (
             <div className="flex justify-between">
               <span className="text-text-secondary">Vehículo</span>
@@ -50,7 +72,7 @@ export default function Paso3Confirmar({
               <span className="text-right font-semibold text-text">{generadorSeleccionado.nombre_display}</span>
             </div>
           )}
-          {form.en_resguardo && (
+          {!esAlimento && form.en_resguardo && (
             <div className="flex justify-between">
               <span className="text-text-secondary">📦 Guardado en</span>
               <span className="text-right font-semibold text-highlight">{form.resguardo_lugar}</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   autorizarSolicitud,
@@ -6,6 +6,7 @@ import {
   getCategorias,
   getComparativoSolicitud,
   getRecepciones,
+  getSiguienteCodigoProducto,
   getSolicitud,
   getUbicaciones,
   rechazarSolicitud,
@@ -49,6 +50,7 @@ export default function DetalleSolicitud({ solicitudId, onVolver, onAbrirCompra,
   const [loading, setLoading] = useState(true)
   const [notas, setNotas] = useState('')
   const [procesando, setProcesando] = useState(false)
+  const ultimaUbicacion = useRef({})
 
   const cargar = useCallback(async () => {
     setLoading(true)
@@ -151,6 +153,35 @@ export default function DetalleSolicitud({ solicitudId, onVolver, onAbrirCompra,
       showToast('No se pudo rechazar la solicitud.', 'error')
     } finally {
       setProcesando(false)
+    }
+  }
+
+  // Producto nuevo: al elegir (o cambiar) la ubicación se propone el siguiente código de esa
+  // serie, saltando los ya asignados a otros productos nuevos de esta misma solicitud.
+  const handleUbicacionNueva = async (itemId, ubicacionId) => {
+    ultimaUbicacion.current[itemId] = ubicacionId
+    setUbicacionPorItem((actual) => ({ ...actual, [itemId]: ubicacionId }))
+    setProductoNuevoPorItem((actual) => ({ ...actual, [itemId]: { ...actual[itemId], codigo: '' } }))
+    if (!ubicacionId) return
+    try {
+      const { data } = await getSiguienteCodigoProducto(ubicacionId)
+      if (ultimaUbicacion.current[itemId] !== ubicacionId) return
+      setProductoNuevoPorItem((actual) => {
+        const usados = new Set(
+          Object.entries(actual)
+            .filter(([id]) => id !== String(itemId))
+            .map(([, datos]) => datos.codigo),
+        )
+        let numero = Number(data.siguiente_codigo.split('-').pop())
+        let codigo = data.siguiente_codigo
+        while (usados.has(codigo)) {
+          numero += 1
+          codigo = `${data.prefijo}-${String(numero).padStart(3, '0')}`
+        }
+        return { ...actual, [itemId]: { ...actual[itemId], codigo } }
+      })
+    } catch {
+      showToast('No se pudo sugerir el código. Escríbelo a mano.', 'alerta')
     }
   }
 
@@ -374,7 +405,7 @@ export default function DetalleSolicitud({ solicitudId, onVolver, onAbrirCompra,
                                     [item.id]: { ...actual[item.id], codigo: e.target.value },
                                   }))
                                 }
-                                placeholder="Ej: ALM-001 (según la ubicación)"
+                                placeholder="Elige la ubicación"
                                 style={{ minHeight: '44px' }}
                                 className="rounded-lg border border-border bg-bg px-2 text-sm text-text"
                               />
@@ -403,9 +434,7 @@ export default function DetalleSolicitud({ solicitudId, onVolver, onAbrirCompra,
                             📍 Ubicación *
                             <select
                               value={ubicacionPorItem[item.id] ?? ''}
-                              onChange={(e) =>
-                                setUbicacionPorItem((actual) => ({ ...actual, [item.id]: e.target.value }))
-                              }
+                              onChange={(e) => handleUbicacionNueva(item.id, e.target.value)}
                               style={{ minHeight: '44px' }}
                               className="rounded-lg border border-border bg-bg px-2 text-sm text-text"
                             >

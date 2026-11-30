@@ -15,6 +15,7 @@ from .models import (
     ItemRecepcion,
     ItemSolicitud,
     MovimientoInventario,
+    PersonaReserva,
     Producto,
     RecepcionMaterial,
     RelacionCompras,
@@ -22,6 +23,7 @@ from .models import (
     SolicitudMaterial,
     Ubicacion,
 )
+from .permissions import ROLES_CAMBIAN_FECHA
 
 User = get_user_model()
 
@@ -79,6 +81,23 @@ class GrupoMaterialResumenSerializer(serializers.ModelSerializer):
         fields = ('id', 'nombre')
 
 
+class PersonaReservaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PersonaReserva
+        fields = ('id', 'nombre', 'activo')
+        read_only_fields = ('id',)
+        extra_kwargs = {'nombre': {'validators': []}}
+
+    def validate_nombre(self, value):
+        value = ' '.join(value.split())
+        existentes = PersonaReserva.objects.filter(nombre__iexact=value)
+        if self.instance is not None:
+            existentes = existentes.exclude(pk=self.instance.pk)
+        if existentes.exists():
+            raise serializers.ValidationError(f'{value} ya está dado de alta.')
+        return value
+
+
 def mensaje_codigo_duplicado(producto):
     ubicacion = producto.ubicacion.get_nombre_display()
     if producto.activo:
@@ -100,6 +119,7 @@ class ProductoSerializer(serializers.ModelSerializer):
     estado_stock = serializers.SerializerMethodField()
     criticidad_display = serializers.CharField(source='get_criticidad_display', read_only=True)
     valor_stock = serializers.SerializerMethodField()
+    es_alimento_personal = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Producto
@@ -108,7 +128,7 @@ class ProductoSerializer(serializers.ModelSerializer):
             'grupo', 'grupo_detalle',
             'unidad_medida', 'unidad_medida_display', 'stock_actual', 'stock_minimo', 'estado_stock',
             'costo_unitario', 'criticidad', 'criticidad_display', 'valor_stock',
-            'clase_abc', 'score_abc', 'clasificado_en',
+            'clase_abc', 'score_abc', 'clasificado_en', 'es_alimento_personal',
             'notas', 'activo', 'created_at', 'updated_at',
         )
         read_only_fields = (
@@ -222,6 +242,11 @@ class MovimientoInventarioSerializer(serializers.ModelSerializer):
     generador_detalle = GeneradorResumenSerializer(source='generador', read_only=True)
     compra = serializers.SerializerMethodField()
     solicitud_folio = serializers.SerializerMethodField()
+    retirado_por = serializers.PrimaryKeyRelatedField(
+        queryset=PersonaReserva.objects.filter(activo=True), required=False, allow_null=True,
+    )
+    retirado_por_detalle = PersonaReservaSerializer(source='retirado_por', read_only=True)
+    tiempo_comida_display = serializers.CharField(source='get_tiempo_comida_display', read_only=True)
     resguardo_cerrado_por_detalle = UsuarioResumenSerializer(source='resguardo_cerrado_por', read_only=True)
 
     class Meta:
@@ -235,6 +260,7 @@ class MovimientoInventarioSerializer(serializers.ModelSerializer):
             'rechazado', 'notas', 'foto_evidencia', 'compra',
             'en_resguardo', 'resguardo_lugar', 'resguardo_cerrado', 'resguardo_resolucion',
             'resguardo_cerrado_en', 'resguardo_cerrado_por_detalle',
+            'tiempo_comida', 'tiempo_comida_display', 'retirado_por', 'retirado_por_detalle',
         )
         read_only_fields = (
             'id', 'stock_anterior', 'stock_resultante', 'solicitud', 'validado', 'validado_por',
@@ -248,6 +274,20 @@ class MovimientoInventarioSerializer(serializers.ModelSerializer):
     def get_compra(self, obj):
         compra = getattr(obj, 'compra', None)
         return CompraSerializer(compra).data if compra else None
+
+    def validate_fecha_movimiento(self, value):
+        """Cambiar la fecha (ej. capturar el lunes una salida del fin de semana) es exclusivo
+        de Administración; los demás roles siempre registran con la fecha de hoy."""
+        if self.instance is not None and value == self.instance.fecha_movimiento:
+            return value
+        hoy = timezone.localdate()
+        if self.instance is None and value == hoy:
+            return value
+        if self.context['request'].user.rol not in ROLES_CAMBIAN_FECHA:
+            raise serializers.ValidationError('Solo Administración puede cambiar la fecha del movimiento.')
+        if value > hoy:
+            raise serializers.ValidationError('La fecha no puede ser futura.')
+        return value
 
     def validate(self, data):
         producto = data.get('producto') or getattr(self.instance, 'producto', None)
@@ -294,6 +334,19 @@ class MovimientoInventarioSerializer(serializers.ModelSerializer):
                         'vehiculo': 'Debes seleccionar el vehículo o el generador al que se le carga el combustible.'
                     })
 
+        if self.instance is None and producto and tipo == MovimientoInventario.Tipo.SALIDA:
+            if producto.es_alimento_personal:
+                errores = {}
+                if not data.get('tiempo_comida'):
+                    errores['tiempo_comida'] = 'Indica si fue para almuerzo, comida o cena.'
+                if not data.get('retirado_por'):
+                    errores['retirado_por'] = 'Indica quién del personal lo sacó.'
+                if errores:
+                    raise serializers.ValidationError(errores)
+            else:
+                data.pop('tiempo_comida', None)
+                data.pop('retirado_por', None)
+
         en_resguardo = data.get('en_resguardo', getattr(self.instance, 'en_resguardo', False))
         if en_resguardo:
             resguardo_lugar = data.get('resguardo_lugar', getattr(self.instance, 'resguardo_lugar', ''))
@@ -324,6 +377,12 @@ class MovimientoInventarioSerializer(serializers.ModelSerializer):
                 validated_data['vehiculo_codigo'] = vehiculo.equipo or vehiculo.nombre
             elif generador:
                 validated_data['vehiculo_codigo'] = generador.get_nombre_display()
+
+        # Reportes e historial muestran uso_descripcion como motivo.
+        if validated_data.get('tiempo_comida') and not validated_data.get('uso_descripcion'):
+            validated_data['uso_descripcion'] = MovimientoInventario.TiempoComida(
+                validated_data['tiempo_comida'],
+            ).label
 
         producto.stock_actual = stock_resultante
         producto.save(update_fields=['stock_actual', 'updated_at'])

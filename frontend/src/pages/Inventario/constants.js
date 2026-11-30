@@ -153,6 +153,18 @@ export const SUGERENCIAS_USO = [
   'Para el ganado',
 ]
 
+export const TIEMPO_COMIDA_LABELS = {
+  almuerzo: 'Almuerzo',
+  comida: 'Comida',
+  cena: 'Cena',
+}
+
+// Fecha de hoy en hora local (toISOString() la movería a UTC y podría correrla un día).
+export function hoyLocalISO() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export function esProductoCombustible(producto) {
   return producto?.categoria_detalle?.nombre === 'Combustibles'
 }
