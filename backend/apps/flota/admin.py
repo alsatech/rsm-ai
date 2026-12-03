@@ -9,6 +9,7 @@ from .models import (
     FotoChecklist,
     FotoMantenimiento,
     MantenimientoTraila,
+    MovimientoVehiculo,
     Vehiculo,
 )
 
@@ -74,3 +75,11 @@ class MantenimientoTrailaAdmin(admin.ModelAdmin):
     list_filter = ('vehiculo',)
     raw_id_fields = ('vehiculo', 'responsable')
     inlines = [FotoMantenimientoInline]
+
+
+@admin.register(MovimientoVehiculo)
+class MovimientoVehiculoAdmin(admin.ModelAdmin):
+    list_display = ('vehiculo', 'fecha', 'concepto', 'solicitado_por', 'requirio_compra', 'registrado_por')
+    list_filter = ('requirio_compra', 'vehiculo')
+    search_fields = ('vehiculo__nombre', 'concepto', 'solicitado_por')
+    raw_id_fields = ('vehiculo', 'registrado_por')

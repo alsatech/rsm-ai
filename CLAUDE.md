@@ -138,7 +138,7 @@ El sistema tiene **5 roles** con accesos diferenciados. Nunca mostrar elementos 
 ---
 
 ### 👤 Personal de campo — rol: `Campo`
-**Usuarios:** Chino, Chilo (Efraín), Cristo, JH, Beto, Luis Eduardo, La Uva  
+**Usuarios:** Chino, Chilo (Efraín), Beto, Luis Eduardo  
 **Responsabilidades:**
 - Mediciones hidráulicas diarias (pilas, fluxómetros, manómetros, bebederos, pluviómetros)
 - Recorridos y monitoreo del ganado

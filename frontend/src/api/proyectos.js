@@ -29,6 +29,8 @@ export const autorizarCompraProyecto = (proyectoId, compraId, data) =>
 
 // Avances
 export const getAvancesProyecto = (proyectoId) => api.get(`/api/v1/proyectos/proyectos/${proyectoId}/avances/`)
+export const updateFechaAvance = (proyectoId, avanceId, fecha) =>
+  api.patch(`/api/v1/proyectos/proyectos/${proyectoId}/avances/${avanceId}/`, { fecha_avance: fecha })
 export const createAvanceProyecto = (proyectoId, formData) =>
   api.post(`/api/v1/proyectos/proyectos/${proyectoId}/avances/`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },

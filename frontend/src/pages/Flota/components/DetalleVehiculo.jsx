@@ -3,10 +3,12 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   crearAdvertenciaChecklist,
   crearCambioAceite,
+  crearMovimientoVehiculo,
   getAlertasFlota,
   getCambiosAceite,
   getHistorialVehiculo,
   getMantenimientos,
+  getMovimientosVehiculo,
   getVehiculo,
   resolverAlertaFlota,
   updateVehiculo,
@@ -16,6 +18,7 @@ import { useAuth } from '../../../hooks/useAuth'
 import { useToast } from '../../../hooks/useToast'
 import { ALERTA_TIPO_LABELS, ESTADO_VEHICULO_CONFIG, TIPO_ICONOS, esTraila, unidadMedicion } from '../constants'
 import BitacoraAceite from './BitacoraAceite'
+import BitacoraMovimientos from './BitacoraMovimientos'
 import DetalleChecklist from './DetalleChecklist'
 import FormularioVehiculo from './FormularioVehiculo'
 import HistorialChecklists from './HistorialChecklists'
@@ -29,6 +32,7 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
   const [alertas, setAlertas] = useState([])
   const [cambiosAceite, setCambiosAceite] = useState([])
   const [mantenimientos, setMantenimientos] = useState([])
+  const [movimientos, setMovimientos] = useState([])
   const [loading, setLoading] = useState(true)
   const [mostrarEdicion, setMostrarEdicion] = useState(false)
   const [checklistSeleccionado, setChecklistSeleccionado] = useState(null)
@@ -43,10 +47,11 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
   const cargar = useCallback(async () => {
     setLoading(true)
     try {
-      const [{ data: v }, { data: hist }, { data: cambios }] = await Promise.all([
+      const [{ data: v }, { data: hist }, { data: cambios }, { data: movs }] = await Promise.all([
         getVehiculo(id),
         getHistorialVehiculo(id),
         getCambiosAceite({ vehiculo: id }),
+        getMovimientosVehiculo({ vehiculo: id }),
       ])
       if (v.tipo === 'traila') {
         const { data: mttos } = await getMantenimientos({ vehiculo: id })
@@ -55,6 +60,7 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
       setVehiculo(v)
       setChecklists(hist)
       setCambiosAceite(cambios)
+      setMovimientos(movs)
       if (puedeVerAlertas) {
         const { data: alertasData } = await getAlertasFlota({ vehiculo: id, activa: true, resuelta: false })
         setAlertas(alertasData)
@@ -116,6 +122,22 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
       cargar()
     } catch {
       showToast('No se pudo registrar el cambio de aceite.', 'error')
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  // Devuelve true si se guardó, para que el formulario solo se limpie en ese caso.
+  const handleRegistrarMovimiento = async (payload) => {
+    setGuardando(true)
+    try {
+      await crearMovimientoVehiculo({ ...payload, vehiculo: id })
+      showToast('✅ Movimiento registrado', 'exito')
+      cargar()
+      return true
+    } catch {
+      showToast('No se pudo registrar el movimiento.', 'error')
+      return false
     } finally {
       setGuardando(false)
     }
@@ -302,6 +324,16 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
           unidad={unidad}
           puedeRegistrar={puedeRegistrarCambioAceite}
           onRegistrar={handleRegistrarCambioAceite}
+          guardando={guardando}
+        />
+      </div>
+
+      <div className="glass-card flota-fade-in rounded-2xl p-4" style={{ animationDelay: '85ms' }}>
+        <h2 className="mb-3 font-bold text-flotafg">Movimientos de mantenimiento</h2>
+        <BitacoraMovimientos
+          movimientos={movimientos}
+          puedeRegistrar={puedeRegistrarCambioAceite}
+          onRegistrar={handleRegistrarMovimiento}
           guardando={guardando}
         />
       </div>

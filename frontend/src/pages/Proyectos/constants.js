@@ -34,7 +34,14 @@ export const ESTADO_COMPRA_CONFIG = {
 
 export function formatFecha(fecha) {
   if (!fecha) return ''
-  return new Date(fecha).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' })
+  // Una fecha sin hora (AAAA-MM-DD) se interpreta como UTC y en México se vería un día antes.
+  const valor = fecha.length === 10 ? `${fecha}T00:00:00` : fecha
+  return new Date(valor).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+export function hoyISO() {
+  const hoy = new Date()
+  return new Date(hoy.getTime() - hoy.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 }
 
 export function formatMoneda(monto) {

@@ -1705,7 +1705,7 @@ class SalidaAlimentosAPITest(APITestCase):
         self.inventario = crear_usuario('yajaira_comida', 'inventario')
         alacena = Ubicacion.objects.get(nombre='alacena')
         self.producto = crear_producto(codigo='AL-900', ubicacion=alacena)
-        self.persona = PersonaReserva.objects.get(nombre='Cristo')
+        self.persona = PersonaReserva.objects.get(nombre='Beto')
 
     def _auth(self, user):
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(user)}')
@@ -1715,7 +1715,14 @@ class SalidaAlimentosAPITest(APITestCase):
         return self.client.post('/api/v1/inventario/movimientos/', data, format='multipart')
 
     def test_personal_precargado(self):
-        self.assertEqual(PersonaReserva.objects.count(), 7)
+        self.assertEqual(PersonaReserva.objects.filter(activo=True).count(), 4)
+
+    def test_personal_dado_de_baja_no_aparece(self):
+        self._auth(self.campo)
+        resp = self.client.get('/api/v1/inventario/personal/')
+        datos = resp.data['results'] if isinstance(resp.data, dict) else resp.data
+        nombres = {p['nombre'] for p in datos}
+        self.assertFalse(nombres & {'Cristo', 'JH', 'La Uva'})
 
     def test_salida_sin_datos_de_comida_falla(self):
         self._auth(self.campo)
@@ -1729,7 +1736,7 @@ class SalidaAlimentosAPITest(APITestCase):
         resp = self._salida(tiempo_comida='cena', retirado_por=self.persona.id)
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
         self.assertEqual(resp.data['uso_descripcion'], 'Cena')
-        self.assertEqual(resp.data['retirado_por_detalle']['nombre'], 'Cristo')
+        self.assertEqual(resp.data['retirado_por_detalle']['nombre'], 'Beto')
 
     def test_alta_de_personal_y_duplicado(self):
         self._auth(self.inventario)

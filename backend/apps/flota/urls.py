@@ -12,6 +12,8 @@ from .views import (
     FotoChecklistListView,
     IncidenciaListView,
     MantenimientoTrailaListCreateView,
+    MovimientoVehiculoListCreateView,
+    ProyectosDisponiblesView,
     ResolverAlertaView,
     ResumenFlotaView,
     SalidasPendientesListView,
@@ -21,6 +23,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('proyectos-disponibles/', ProyectosDisponiblesView.as_view(), name='flota-proyectos-disponibles'),
     path('vehiculos/', VehiculoListCreateView.as_view(), name='vehiculo-list-create'),
     path('vehiculos/<int:pk>/', VehiculoDetailView.as_view(), name='vehiculo-detail'),
     path('vehiculos/<int:pk>/historial/', VehiculoHistorialView.as_view(), name='vehiculo-historial'),
@@ -51,6 +54,7 @@ urlpatterns = [
     path('alertas/', AlertaFlotaListView.as_view(), name='alerta-list'),
     path('alertas/<int:pk>/resolver/', ResolverAlertaView.as_view(), name='alerta-resolver'),
     path('cambios-aceite/', CambioAceiteListCreateView.as_view(), name='cambio-aceite-list-create'),
+    path('movimientos/', MovimientoVehiculoListCreateView.as_view(), name='movimiento-vehiculo-list-create'),
     path('resumen/', ResumenFlotaView.as_view(), name='flota-resumen'),
     path('mantenimientos/', MantenimientoTrailaListCreateView.as_view(), name='mantenimiento-list-create'),
     path('incidencias/', IncidenciaListView.as_view(), name='incidencia-list'),

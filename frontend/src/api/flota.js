@@ -2,6 +2,9 @@ import api from './axios'
 
 export const getUsuarios = () => api.get('/api/v1/auth/usuarios/')
 
+// Proyectos vigentes (folio y nombre) para el selector del checklist de salida.
+export const getProyectosDisponibles = () => api.get('/api/v1/flota/proyectos-disponibles/')
+
 export const getVehiculos = () => api.get('/api/v1/flota/vehiculos/')
 export const getVehiculo = (id) => api.get(`/api/v1/flota/vehiculos/${id}/`)
 export const createVehiculo = (data) =>
@@ -46,6 +49,9 @@ export const resolverAlertaFlota = (id, data) =>
 
 export const getCambiosAceite = (params) => api.get('/api/v1/flota/cambios-aceite/', { params })
 export const crearCambioAceite = (data) => api.post('/api/v1/flota/cambios-aceite/', data)
+
+export const getMovimientosVehiculo = (params) => api.get('/api/v1/flota/movimientos/', { params })
+export const crearMovimientoVehiculo = (data) => api.post('/api/v1/flota/movimientos/', data)
 
 export const getIncidencias = (params) => api.get('/api/v1/flota/incidencias/', { params })
 

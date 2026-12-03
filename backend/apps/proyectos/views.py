@@ -29,6 +29,7 @@ from .serializers import (
     CompraProyectoSerializer,
     CotizacionManoObraSerializer,
     DevolucionInventarioSerializer,
+    FechaAvanceSerializer,
     ItemProyectoSerializer,
     MovimientoProyectoSerializer,
     ProyectoSerializer,
@@ -226,6 +227,18 @@ class AvanceProyectoListCreateView(generics.ListCreateAPIView):
             proyecto.save(update_fields=['estado', 'fecha_fin_real', 'updated_at'])
 
         return Response(self.get_serializer(avance).data, status=status.HTTP_201_CREATED)
+
+
+class AvanceProyectoFechaView(generics.UpdateAPIView):
+    """PATCH /proyectos/{pk}/avances/{avance_id}/ — corrige la fecha real del avance."""
+
+    serializer_class = FechaAvanceSerializer
+    permission_classes = [IsAuthenticated, PuedeGestionarProyecto]
+    http_method_names = ['patch', 'options']
+    lookup_url_kwarg = 'avance_id'
+
+    def get_queryset(self):
+        return AvanceProyecto.objects.filter(proyecto_id=self.kwargs['pk']).select_related('proyecto')
 
 
 class ItemProyectoListCreateView(generics.ListCreateAPIView):

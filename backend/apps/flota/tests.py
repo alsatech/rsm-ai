@@ -7,9 +7,10 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.proyectos.models import Proyecto
 from apps.users.models import User
 
-from .models import AdvertenciaChecklist, AlertaFlota, CambioAceite, ChecklistVehiculo, FotoChecklist, MantenimientoTraila, Vehiculo
+from .models import AdvertenciaChecklist, AlertaFlota, CambioAceite, ChecklistVehiculo, FotoChecklist, MantenimientoTraila, MovimientoVehiculo, Vehiculo
 from .tasks import revisar_alertas_flota
 
 TOTAL_VEHICULOS_PRECARGADOS = 20
@@ -859,3 +860,58 @@ class MantenimientoTrailaAPITest(APITestCase):
         resp = self.client.get(f'/api/v1/flota/mantenimientos/?vehiculo={self.traila.id}')
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(len(resp.data), 1)
+
+
+class ProyectosDisponiblesAPITest(APITestCase):
+    url = '/api/v1/flota/proyectos-disponibles/'
+
+    def setUp(self):
+        self.campo = crear_usuario('chino_proy', 'campo')
+        self.inventario = crear_usuario('inv_proy', 'inventario')
+        erik = crear_usuario('erik_proy', 'operaciones')
+        for nombre, estado in (('Cercas', 'en_progreso'), ('Caminos', 'borrador'), ('Viejo', 'completado'), ('Nulo', 'cancelado')):
+            Proyecto.objects.create(
+                nombre=nombre, descripcion='x', estado=estado, presupuesto_total=1000,
+                creado_por=erik, asignado_a=erik,
+            )
+
+    def test_campo_ve_solo_vigentes_sin_datos_sensibles(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.campo)}')
+        res = self.client.get(self.url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([p['nombre'] for p in res.data], ['Caminos', 'Cercas'])
+        self.assertEqual(set(res.data[0]), {'id', 'folio', 'nombre'})
+
+    def test_rol_sin_checklist_no_accede(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.inventario)}')
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_403_FORBIDDEN)
+
+
+class MovimientoVehiculoAPITest(APITestCase):
+    url = '/api/v1/flota/movimientos/'
+
+    def setUp(self):
+        self.campo = crear_usuario('chino_mov', 'campo')
+        self.admin = crear_usuario('abigail_mov', 'administrador')
+        self.vehiculo = crear_vehiculo()
+        self.payload = {
+            'vehiculo': self.vehiculo.id, 'fecha': '2026-12-01', 'concepto': 'Frenos',
+            'solicitado_por': 'Chino', 'motivo': 'Rechinaban', 'requirio_compra': False,
+        }
+
+    def _post(self, user, **cambios):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(user)}')
+        return self.client.post(self.url, {**self.payload, **cambios}, format='json')
+
+    def test_registra_movimiento(self):
+        res = self._post(self.admin)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(MovimientoVehiculo.objects.get().registrado_por, self.admin)
+
+    def test_compra_requiere_piezas(self):
+        self.assertEqual(self._post(self.admin, requirio_compra=True).status_code, status.HTTP_400_BAD_REQUEST)
+        res = self._post(self.admin, requirio_compra=True, piezas='Balatas')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+
+    def test_campo_no_registra(self):
+        self.assertEqual(self._post(self.campo).status_code, status.HTTP_403_FORBIDDEN)

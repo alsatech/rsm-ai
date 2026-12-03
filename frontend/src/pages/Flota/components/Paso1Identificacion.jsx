@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 
-import { getSalidasPendientes } from '../../../api/flota'
+import { getProyectosDisponibles, getSalidasPendientes } from '../../../api/flota'
 import { useAuth } from '../../../hooks/useAuth'
-import { PROYECTOS_PLACEHOLDER, TIPO_ICONOS, TIPO_LABELS } from '../constants'
+import { TIPO_ICONOS, TIPO_LABELS } from '../constants'
+
+const OTRO_PROYECTO = '__otro__'
 
 // Formato YYYY-MM-DD en local — el backend lo recibe tal cual para filtrar por día.
 function fechaHoyISO() {
@@ -46,6 +48,40 @@ export default function Paso1Identificacion({ vehiculoPreseleccionado, form, set
   const [salidas, setSalidas] = useState([])
   const [cargandoSalidas, setCargandoSalidas] = useState(false)
   const [errorSalidas, setErrorSalidas] = useState(null)
+
+  // Proyectos reales para el selector, más la opción de escribirlo a mano.
+  const [proyectos, setProyectos] = useState([])
+  const [cargandoProyectos, setCargandoProyectos] = useState(true)
+  const [errorProyectos, setErrorProyectos] = useState(false)
+  const [escribirProyecto, setEscribirProyecto] = useState(false)
+
+  useEffect(() => {
+    let cancelado = false
+    getProyectosDisponibles()
+      .then(({ data }) => {
+        if (!cancelado) setProyectos(data ?? [])
+      })
+      .catch(() => {
+        if (!cancelado) setErrorProyectos(true)
+      })
+      .finally(() => {
+        if (!cancelado) setCargandoProyectos(false)
+      })
+    return () => {
+      cancelado = true
+    }
+  }, [])
+
+  // Si al volver al paso 1 hay un texto que no está en la lista, es uno escrito a mano.
+  const proyectoEnLista = proyectos.some((p) => p.nombre === form.proyecto)
+  const proyectoManual = escribirProyecto
+    || Boolean(form.proyecto && !cargandoProyectos && !proyectoEnLista)
+
+  const seleccionarProyecto = (valor) => {
+    const esOtro = valor === OTRO_PROYECTO
+    setEscribirProyecto(esOtro)
+    setForm((prev) => ({ ...prev, proyecto: esOtro || !valor ? null : valor }))
+  }
 
   useEffect(() => {
     if (!esLlegada || !vehiculoPreseleccionado?.id) {
@@ -151,15 +187,37 @@ export default function Paso1Identificacion({ vehiculoPreseleccionado, form, set
           </label>
           <select
             id="proyecto"
-            value={form.proyecto ?? ''}
-            onChange={(e) => setForm((prev) => ({ ...prev, proyecto: e.target.value || null }))}
+            value={proyectoManual ? OTRO_PROYECTO : form.proyecto ?? ''}
+            onChange={(e) => seleccionarProyecto(e.target.value)}
             className="w-full rounded-lg border border-flotafg-muted/30 bg-flotabg/60 px-4 py-3 text-base text-flotafg outline-none transition focus:border-highlight focus:ring-2 focus:ring-highlight/30"
           >
             <option value="">— Ninguno (el vehículo no se usa para un proyecto) —</option>
-            {PROYECTOS_PLACEHOLDER.map((p) => (
-              <option key={p.id} value={p.nombre}>{p.nombre}</option>
+            {cargandoProyectos && <option disabled>Cargando proyectos…</option>}
+            {proyectos.map((p) => (
+              <option key={p.id} value={p.nombre}>{p.nombre} ({p.folio})</option>
             ))}
+            <option value={OTRO_PROYECTO}>✏️ Otro (escribirlo)</option>
           </select>
+          {proyectoManual && (
+            <input
+              type="text"
+              autoFocus
+              maxLength={200}
+              value={form.proyecto ?? ''}
+              onChange={(e) => {
+                setEscribirProyecto(true)
+                setForm((prev) => ({ ...prev, proyecto: e.target.value || null }))
+              }}
+              placeholder="Escribe el nombre del proyecto"
+              aria-label="Nombre del proyecto"
+              className="mt-2 w-full rounded-lg border border-flotafg-muted/30 bg-flotabg/60 px-4 py-3 text-base text-flotafg outline-none transition focus:border-highlight focus:ring-2 focus:ring-highlight/30"
+            />
+          )}
+          {errorProyectos && (
+            <p className="mt-1 text-xs text-warning">
+              No se pudieron cargar los proyectos. Puedes escribirlo con la opción "Otro".
+            </p>
+          )}
           <p className="mt-1 text-xs text-flotafg-muted">
             Solo si el vehículo se va a usar para un proyecto específico. Si lo tomaste para otra cosa
             (traslado, mantenimiento, comisión administrativa, uso personal del rancho, etc.) déjalo en

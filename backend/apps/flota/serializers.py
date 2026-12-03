@@ -11,6 +11,7 @@ from .models import (
     FotoChecklist,
     FotoMantenimiento,
     MantenimientoTraila,
+    MovimientoVehiculo,
     Vehiculo,
 )
 
@@ -385,6 +386,26 @@ class CambioAceiteSerializer(serializers.ModelSerializer):
             'observaciones', 'registrado_por', 'registrado_por_detalle', 'created_at',
         )
         read_only_fields = ('id', 'registrado_por', 'created_at')
+
+
+class MovimientoVehiculoSerializer(serializers.ModelSerializer):
+    registrado_por_detalle = UsuarioResumenSerializer(source='registrado_por', read_only=True)
+
+    class Meta:
+        model = MovimientoVehiculo
+        fields = (
+            'id', 'vehiculo', 'fecha', 'concepto', 'solicitado_por', 'motivo',
+            'requirio_compra', 'piezas', 'registrado_por', 'registrado_por_detalle', 'created_at',
+        )
+        read_only_fields = ('id', 'registrado_por', 'created_at')
+
+    def validate(self, data):
+        if data.get('requirio_compra'):
+            if not data.get('piezas', '').strip():
+                raise serializers.ValidationError({'piezas': 'Indica qué piezas se compraron.'})
+        else:
+            data['piezas'] = ''
+        return data
 
 
 class FotoMantenimientoSerializer(serializers.ModelSerializer):

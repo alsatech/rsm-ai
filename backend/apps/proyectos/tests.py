@@ -1,4 +1,7 @@
+import datetime
+
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -6,7 +9,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from apps.inventario.models import CategoriaInventario, Producto, Ubicacion
 from apps.users.models import User
 
-from .models import ItemProyecto, Proyecto
+from .models import AvanceProyecto, ItemProyecto, Proyecto
 
 
 def token(user):
@@ -169,3 +172,32 @@ class ProyectosAPITest(APITestCase):
         )
         self.assertEqual(resp_auth.status_code, status.HTTP_200_OK)
         self.assertEqual(resp_auth.data['estado'], 'autorizada')
+
+    def test_corregir_fecha_de_avance(self):
+        proyecto_id = self._crear_proyecto().data['id']
+        proyecto = Proyecto.objects.get(pk=proyecto_id)
+        hoy = timezone.localdate()
+        real = hoy - datetime.timedelta(days=10)
+        avance = AvanceProyecto.objects.create(
+            proyecto=proyecto, porcentaje=100, descripcion='Terminado', registrado_por=self.operaciones,
+        )
+        proyecto.fecha_fin_real = avance.fecha_avance
+        proyecto.save()
+        url = f'/api/v1/proyectos/proyectos/{proyecto_id}/avances/{avance.id}/'
+
+        self._auth(self.campo)
+        resp = self.client.patch(url, {'fecha_avance': real.isoformat()}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        self._auth(self.operaciones)
+        futura = (hoy + datetime.timedelta(days=1)).isoformat()
+        resp = self.client.patch(url, {'fecha_avance': futura}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp = self.client.patch(url, {'fecha_avance': real.isoformat(), 'porcentaje': 5}, format='json')
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        avance.refresh_from_db()
+        proyecto.refresh_from_db()
+        self.assertEqual((avance.fecha_avance, avance.porcentaje), (real, 100))
+        self.assertEqual(proyecto.fecha_fin_real, real)
+

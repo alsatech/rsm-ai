@@ -342,6 +342,30 @@ class AvanceProyectoSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('El porcentaje debe estar entre 0 y 100.')
         return value
 
+    def validate_fecha_avance(self, value):
+        if value > timezone.localdate():
+            raise serializers.ValidationError('La fecha del avance no puede ser futura.')
+        return value
+
     def create(self, validated_data):
         validated_data['registrado_por'] = self.context['request'].user
         return super().create(validated_data)
+
+
+class FechaAvanceSerializer(AvanceProyectoSerializer):
+    """Corrección de la fecha de un avance ya registrado; lo demás no se modifica."""
+
+    class Meta(AvanceProyectoSerializer.Meta):
+        read_only_fields = tuple(f for f in AvanceProyectoSerializer.Meta.fields if f != 'fecha_avance')
+        extra_kwargs = {'fecha_avance': {'required': True}}
+
+    def update(self, instance, validated_data):
+        anterior = instance.fecha_avance
+        instance = super().update(instance, validated_data)
+        proyecto = instance.proyecto
+        # Si este avance cerró el proyecto, la fecha real de término se corrige junto con él.
+        if instance.porcentaje >= 100 and proyecto.fecha_fin_real == anterior:
+            proyecto.fecha_fin_real = instance.fecha_avance
+            proyecto.save(update_fields=['fecha_fin_real', 'updated_at'])
+        return instance
+

@@ -129,21 +129,6 @@ export const GASOLINA_ITEM = { key: 'gasolina', icon: '⛽', label: 'Gasolina' }
 // Foto única del tablero — obligatoria en LLEGADAS. Cubre kilometraje/horas + gasolina.
 export const TABLERO_ITEM = { key: 'tablero', icon: '⛽', label: 'Tablero (km + gasolina)' }
 
-// Placeholder hasta que exista el Módulo 12 — Proyectos (Erik). Texto libre que
-// se persiste en `ChecklistVehiculo.proyecto`. La llegada toma el proyecto por
-// transitividad de la salida vinculada, así que no se pide en el flujo de llegada.
-export const PROYECTOS_PLACEHOLDER = [
-  { id: 'cercas', nombre: 'Mantenimiento de cercas' },
-  { id: 'caminos', nombre: 'Rehabilitación de caminos' },
-  { id: 'hidraulico', nombre: 'Sistema hidráulico' },
-  { id: 'bebederos', nombre: 'Construcción de bebederos' },
-  { id: 'rcazuela_38', nombre: 'Rcazuela 38' },
-  { id: 'rcazuela_35', nombre: 'Rcazuela 35' },
-  { id: 'rcazuela_39', nombre: 'Rcazuela 39' },
-  { id: 'rcazuela_41', nombre: 'Rcazuela 41' },
-  { id: 'general', nombre: 'General / Sin proyecto asignado' },
-]
-
 // Estado físico — no es un simple check, requiere foto de los 4 costados (+ interior opcional).
 export const ESTADO_FISICO_ITEM = { key: 'estado_fisico', icon: '📷', label: 'Estado físico del vehículo' }
 

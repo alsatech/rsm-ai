@@ -7,7 +7,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import AlertaFlota, AudioChecklist, CambioAceite, ChecklistVehiculo, FotoChecklist, FotoMantenimiento, MantenimientoTraila, Vehiculo
+from apps.proyectos.models import Proyecto
+
+from .models import AlertaFlota, AudioChecklist, CambioAceite, ChecklistVehiculo, FotoChecklist, FotoMantenimiento, MantenimientoTraila, MovimientoVehiculo, Vehiculo
 from .permissions import (
     PuedeCrearChecklist,
     PuedeEliminarVehiculo,
@@ -26,11 +28,30 @@ from .serializers import (
     FotoChecklistSerializer,
     MANTENIMIENTO_MAX_FOTOS,
     MantenimientoTrailaSerializer,
+    MovimientoVehiculoSerializer,
     ResolverAlertaSerializer,
     SalidaRelacionadaSerializer,
     ValidarChecklistSerializer,
     VehiculoSerializer,
 )
+
+
+class ProyectosDisponiblesView(APIView):
+    """Opciones del selector de proyecto en el checklist de salida.
+
+    Campo no tiene acceso al módulo de Proyectos, así que aquí solo se exponen
+    folio y nombre (sin presupuestos ni detalle) de los proyectos vigentes.
+    """
+
+    permission_classes = [IsAuthenticated, PuedeCrearChecklist]
+
+    def get(self, request):
+        proyectos = (
+            Proyecto.objects.exclude(estado__in=[Proyecto.Estado.COMPLETADO, Proyecto.Estado.CANCELADO])
+            .order_by('nombre')
+            .values('id', 'folio', 'nombre')
+        )
+        return Response(list(proyectos))
 
 
 class VehiculoListCreateView(generics.ListCreateAPIView):
@@ -294,6 +315,26 @@ class CambioAceiteListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         qs = CambioAceite.objects.select_related('vehiculo', 'registrado_por')
+        vehiculo = self.request.query_params.get('vehiculo')
+        if vehiculo:
+            qs = qs.filter(vehiculo_id=vehiculo)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(registrado_por=self.request.user)
+
+
+class MovimientoVehiculoListCreateView(generics.ListCreateAPIView):
+    """GET/POST /movimientos/ — bitácora de movimientos de mantenimiento por vehículo."""
+    serializer_class = MovimientoVehiculoSerializer
+
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsAuthenticated(), PuedeRegistrarCambioAceite()]
+        return [IsAuthenticated()]
+
+    def get_queryset(self):
+        qs = MovimientoVehiculo.objects.select_related('vehiculo', 'registrado_por')
         vehiculo = self.request.query_params.get('vehiculo')
         if vehiculo:
             qs = qs.filter(vehiculo_id=vehiculo)

@@ -440,3 +440,27 @@ class CambioAceite(models.Model):
     @property
     def unidad(self):
         return self.vehiculo.unidad_medicion
+
+
+class MovimientoVehiculo(models.Model):
+    """Bitácora manual de movimientos de mantenimiento de un vehículo."""
+
+    vehiculo = models.ForeignKey(Vehiculo, on_delete=models.CASCADE, related_name='movimientos')
+    fecha = models.DateField(default=timezone.localdate)
+    concepto = models.CharField(max_length=200)  # a qué se le dio mantenimiento
+    solicitado_por = models.CharField(max_length=150)
+    motivo = models.TextField()
+    requirio_compra = models.BooleanField(default=False)
+    piezas = models.TextField(blank=True)  # obligatorio si requirio_compra
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='movimientos_vehiculo_registrados'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-fecha', '-created_at']
+        verbose_name = 'Movimiento de vehículo'
+        verbose_name_plural = 'Movimientos de vehículos'
+
+    def __str__(self):
+        return f'{self.vehiculo.nombre} — {self.concepto} ({self.fecha:%Y-%m-%d})'

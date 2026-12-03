@@ -1,26 +1,99 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { createAvanceProyecto, getAvancesProyecto } from '../../../../api/proyectos'
+import { createAvanceProyecto, getAvancesProyecto, updateFechaAvance } from '../../../../api/proyectos'
 import { useAuth } from '../../../../hooks/useAuth'
 import { useToast } from '../../../../hooks/useToast'
-import { formatFecha } from '../../constants'
+import { formatFecha, hoyISO } from '../../constants'
 
 const inputClass =
   'w-full rounded-lg border border-border bg-bg px-4 py-3 text-base text-text outline-none focus:border-highlight'
 
 const MAX_FOTOS = 6
 const ROLES_REGISTRAN = ['operaciones', 'campo', 'superadmin']
+const ROLES_CORRIGEN_FECHA = ['operaciones', 'superadmin']
+
+function FechaAvance({ proyectoId, avance, puedeEditar, onGuardada }) {
+  const { showToast } = useToast()
+  const [editando, setEditando] = useState(false)
+  const [fecha, setFecha] = useState(avance.fecha_avance)
+  const [guardando, setGuardando] = useState(false)
+
+  const guardar = async () => {
+    setGuardando(true)
+    try {
+      await updateFechaAvance(proyectoId, avance.id, fecha)
+      showToast('✅ Fecha actualizada', 'exito')
+      setEditando(false)
+      onGuardada()
+    } catch (err) {
+      showToast(err?.response?.data?.fecha_avance?.[0] || 'No se pudo cambiar la fecha.', 'error')
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  if (!editando) {
+    return (
+      <div className="flex items-center gap-2">
+        <p className="text-xs text-text-secondary">{formatFecha(avance.fecha_avance)}</p>
+        {puedeEditar && (
+          <button
+            type="button"
+            onClick={() => { setFecha(avance.fecha_avance); setEditando(true) }}
+            style={{ minHeight: '36px' }}
+            className="rounded-lg px-2 text-xs font-semibold text-highlight hover:bg-bg"
+          >
+            ✏️ Cambiar fecha
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="mb-2 flex flex-col gap-2">
+      <input
+        type="date"
+        aria-label="Fecha del avance"
+        value={fecha}
+        max={hoyISO()}
+        onChange={(e) => setFecha(e.target.value)}
+        className={inputClass}
+      />
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => setEditando(false)}
+          style={{ minHeight: '44px' }}
+          className="flex-1 rounded-xl border border-border px-4 text-sm text-text-secondary"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          onClick={guardar}
+          disabled={!fecha || guardando}
+          style={{ minHeight: '44px' }}
+          className="flex-1 rounded-xl bg-accent px-4 text-sm font-bold text-highlight disabled:opacity-50"
+        >
+          {guardando ? 'Guardando…' : 'Guardar'}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 function FormularioAvance({ proyectoId, onCancelar, onCreado }) {
   const { showToast } = useToast()
   const [paso, setPaso] = useState(1)
   const [porcentaje, setPorcentaje] = useState(0)
   const [descripcion, setDescripcion] = useState('')
+  const [fecha, setFecha] = useState(hoyISO)
   const [fotos, setFotos] = useState([])
   const [guardando, setGuardando] = useState(false)
   const inputRef = useRef(null)
 
-  const puedeAvanzar1 = descripcion.trim().length > 0
+  const puedeAvanzar1 = descripcion.trim().length > 0 && Boolean(fecha) && fecha <= hoyISO()
   const puedeGuardar = fotos.length >= 1
 
   const handleFile = (e) => {
@@ -36,6 +109,7 @@ function FormularioAvance({ proyectoId, onCancelar, onCreado }) {
       const fd = new FormData()
       fd.append('porcentaje', porcentaje)
       fd.append('descripcion', descripcion)
+      fd.append('fecha_avance', fecha)
       fotos.forEach((foto) => fd.append('fotos', foto))
       await createAvanceProyecto(proyectoId, fd)
       showToast('✅ Avance registrado', 'exito')
@@ -54,6 +128,19 @@ function FormularioAvance({ proyectoId, onCancelar, onCreado }) {
 
       {paso === 1 && (
         <div className="flex flex-col gap-5">
+          <div>
+            <label htmlFor="fecha_avance" className="mb-1 block text-sm font-medium text-text-secondary">
+              Fecha del avance *
+            </label>
+            <input
+              id="fecha_avance"
+              type="date"
+              value={fecha}
+              max={hoyISO()}
+              onChange={(e) => setFecha(e.target.value)}
+              className={inputClass}
+            />
+          </div>
           <div>
             <div className="mb-2 flex items-center justify-between">
               <label htmlFor="porcentaje_avance" className="text-sm font-medium text-text-secondary">
@@ -83,7 +170,7 @@ function FormularioAvance({ proyectoId, onCancelar, onCreado }) {
               value={descripcion}
               onChange={(e) => setDescripcion(e.target.value)}
               className={inputClass}
-              placeholder="¿Qué se hizo hoy?"
+              placeholder="¿Qué se hizo?"
             />
           </div>
         </div>
@@ -245,7 +332,12 @@ export default function TabAvances({ proyecto, onAvanceRegistrado }) {
             <div key={a.id} className="rounded-2xl border border-border bg-card p-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <p className="text-xs text-text-secondary">{formatFecha(a.fecha_avance)}</p>
+                  <FechaAvance
+                    proyectoId={proyecto.id}
+                    avance={a}
+                    puedeEditar={ROLES_CORRIGEN_FECHA.includes(user?.rol)}
+                    onGuardada={() => { cargar(); onAvanceRegistrado?.() }}
+                  />
                   <p className="text-sm text-text-secondary">{a.registrado_por_detalle?.nombre}</p>
                 </div>
                 <span className="shrink-0 rounded-full border border-highlight bg-highlight/10 px-3 py-1 text-sm font-bold text-highlight">

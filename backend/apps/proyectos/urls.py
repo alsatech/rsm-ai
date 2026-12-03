@@ -4,6 +4,7 @@ from .views import (
     AprobarCotizacionView,
     AutorizarCompraView,
     AutorizarProyectoView,
+    AvanceProyectoFechaView,
     AvanceProyectoListCreateView,
     CompraProyectoListCreateView,
     CotizacionListCreateView,
@@ -34,6 +35,11 @@ urlpatterns = [
         name='compra-proyecto-autorizar',
     ),
     path('proyectos/<int:pk>/avances/', AvanceProyectoListCreateView.as_view(), name='avance-list-create'),
+    path(
+        'proyectos/<int:pk>/avances/<int:avance_id>/',
+        AvanceProyectoFechaView.as_view(),
+        name='avance-fecha',
+    ),
     path('proyectos/<int:pk>/inventario/', ItemProyectoListCreateView.as_view(), name='item-proyecto-list-create'),
     path(
         'proyectos/<int:pk>/inventario/<int:item_id>/movimiento/',
