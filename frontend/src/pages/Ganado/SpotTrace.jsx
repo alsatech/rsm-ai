@@ -22,7 +22,7 @@ import { useToast } from '../../hooks/useToast'
 
 // 🧪 Modo pruebas — dispositivo en El Paso, TX mientras se prueba el hardware
 // fuera del rancho. Poner en false para volver a operación normal.
-const MODO_PRUEBAS = true
+const MODO_PRUEBAS = false
 
 const CENTER = MODO_PRUEBAS ? [31.821106658459094, -106.54663358816666] : [29.515, -101.545]
 const ZOOM = 12
@@ -45,7 +45,8 @@ const TIPO_ALERTA_LABEL = {
 }
 
 function hoyISO() {
-  return new Date().toISOString().split('T')[0]
+  // Fecha local (YYYY-MM-DD); toISOString() daría la fecha UTC, un día adelante por la tarde.
+  return new Date().toLocaleDateString('en-CA')
 }
 
 function horaLocal(iso) {
