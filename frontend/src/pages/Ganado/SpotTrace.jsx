@@ -106,6 +106,23 @@ function parametrosPosiciones(seleccion, asignacionActiva) {
   return { desde: new Date(Date.now() - horas * 60 * 60 * 1000).toISOString() }
 }
 
+// Acepta "29.515, -101.545" (coma, espacio o punto y coma). Devuelve [lat, lng] o null.
+function parsearCoordenadas(texto) {
+  const nums = (texto || '').replace(/[°;]/g, ' ').match(/-?\d+(?:\.\d+)?/g)
+  if (!nums || nums.length !== 2) return null
+  const [lat, lng] = nums.map(Number)
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null
+  return [lat, lng]
+}
+
+function VolarA({ destino }) {
+  const map = useMap()
+  useEffect(() => {
+    if (destino) map.flyTo(destino.pos, Math.max(map.getZoom(), 16), { duration: 0.8 })
+  }, [map, destino])
+  return null
+}
+
 // Encuadra el mapa una sola vez por selección, para no mover la vista en cada actualización.
 function AjustarVista({ clave, puntos }) {
   const map = useMap()
@@ -165,8 +182,10 @@ export default function SpotTrace() {
   const [corraletasVisibles, setCorraletasVisibles] = useState(true)
 
   const [seleccion, setSeleccion] = useState({ tipo: 'vivo' })
-  const [panel, setPanel] = useState(null) // null · 'alertas' · 'recorridos' · 'fechas' · 'tabla'
+  const [panel, setPanel] = useState(null) // null · 'alertas' · 'recorridos' · 'fechas' · 'tabla' · 'coordenadas'
   const [fechas, setFechas] = useState({ desde: '', hasta: '' })
+  const [textoCoordenadas, setTextoCoordenadas] = useState('')
+  const [puntoManual, setPuntoManual] = useState(null) // { pos: [lat, lng] }
   const [estado, setEstado] = useState(null)
   const [alertas, setAlertas] = useState([])
   const [posiciones, setPosiciones] = useState([])
@@ -387,6 +406,9 @@ export default function SpotTrace() {
         <button type="button" onClick={() => alternarPanel('tabla')} className={claseBoton(panel === 'tabla')}>
           📋 Tabla
         </button>
+        <button type="button" onClick={() => alternarPanel('coordenadas')} className={claseBoton(panel === 'coordenadas' || !!puntoManual)}>
+          📍 Coordenadas
+        </button>
         <button type="button" onClick={cargarDatos} disabled={actualizando} className={`${claseBoton(false)} disabled:opacity-50`}>
           {actualizando ? 'Actualizando...' : '↻ Actualizar'}
         </button>
@@ -412,6 +434,46 @@ export default function SpotTrace() {
           <button type="submit" className="min-h-11 rounded-xl bg-accent px-6 text-sm font-bold text-highlight">
             Mostrar
           </button>
+        </form>
+      )}
+
+      {panel === 'coordenadas' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            const pos = parsearCoordenadas(textoCoordenadas)
+            if (!pos) {
+              showToast('Coordenadas inválidas. Usa el formato: 29.515, -101.545', 'alerta')
+              return
+            }
+            setPuntoManual({ pos })
+          }}
+          className="grid gap-3 rounded-2xl border border-border bg-card p-4 sm:grid-cols-[1fr_auto_auto] sm:items-end"
+        >
+          <label className="block text-sm font-medium text-text-secondary">
+            Latitud, longitud
+            <input
+              type="text"
+              inputMode="text"
+              required
+              placeholder="29.515, -101.545"
+              value={textoCoordenadas}
+              onChange={(e) => setTextoCoordenadas(e.target.value)}
+              className="mt-1 min-h-11 w-full rounded-lg border border-border bg-bg px-3 text-sm text-text outline-none focus:border-highlight"
+            />
+          </label>
+          <button type="submit" className="min-h-11 rounded-xl bg-accent px-6 text-sm font-bold text-highlight">
+            Ver en mapa
+          </button>
+          {puntoManual && (
+            <button
+              type="button"
+              onClick={() => { setPuntoManual(null); setTextoCoordenadas('') }}
+              className="min-h-11 rounded-xl border border-border px-6 text-sm font-medium text-text-secondary"
+            >
+              Quitar
+            </button>
+          )}
         </form>
       )}
 
@@ -566,6 +628,21 @@ export default function SpotTrace() {
           <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}" />
 
           <AjustarVista clave={claveVista} puntos={puntos} />
+          <VolarA destino={puntoManual} />
+
+          {puntoManual && (
+            <CircleMarker
+              center={puntoManual.pos}
+              radius={9}
+              pathOptions={{ color: '#ffffff', weight: 2, fillColor: '#06b6d4', fillOpacity: 1 }}
+            >
+              <Tooltip permanent direction="top" offset={[0, -8]} opacity={1}>
+                <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px', fontWeight: 700 }}>
+                  Manual: {puntoManual.pos[0].toFixed(5)}, {puntoManual.pos[1].toFixed(5)}
+                </span>
+              </Tooltip>
+            </CircleMarker>
+          )}
 
           {PERIMETRO_SANTA_MARGARITA.length > 0 && (
             <Polygon positions={PERIMETRO_SANTA_MARGARITA} pathOptions={{ color: '#FFA500', weight: 4, fillOpacity: 0 }} />
