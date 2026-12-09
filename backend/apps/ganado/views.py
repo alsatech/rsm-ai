@@ -1,7 +1,9 @@
 from django.db.models import Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -449,7 +451,11 @@ class SpotEstadoView(APIView):
 
 
 class SpotPosicionesListView(generics.ListAPIView):
-    """Posiciones SPOT del día actual (o de la fecha indicada en ?fecha=YYYY-MM-DD), en orden cronológico."""
+    """Posiciones SPOT en orden cronológico.
+
+    Filtros, por prioridad: ?asignacion=<id>, ?desde=&hasta= (fecha y hora ISO 8601,
+    cualquiera de los dos es opcional) o ?fecha=YYYY-MM-DD (por defecto, hoy).
+    """
     serializer_class = PosicionSpotSerializer
     permission_classes = [IsAuthenticated, PuedeVerSpot]
 
@@ -457,8 +463,31 @@ class SpotPosicionesListView(generics.ListAPIView):
         asignacion_id = self.request.query_params.get('asignacion')
         if asignacion_id:
             return PosicionSpot.objects.filter(asignacion_id=asignacion_id).order_by('fecha_hora_spot')
+        desde = self._fecha_hora('desde')
+        hasta = self._fecha_hora('hasta')
+        if desde or hasta:
+            posiciones = PosicionSpot.objects.order_by('fecha_hora_spot')
+            if desde:
+                posiciones = posiciones.filter(fecha_hora_spot__gte=desde)
+            if hasta:
+                posiciones = posiciones.filter(fecha_hora_spot__lte=hasta)
+            return posiciones
         fecha = self.request.query_params.get('fecha') or timezone.localdate()
         return PosicionSpot.objects.filter(fecha_hora_spot__date=fecha).order_by('fecha_hora_spot')
+
+    def _fecha_hora(self, nombre):
+        valor = self.request.query_params.get(nombre)
+        if not valor:
+            return None
+        try:
+            fecha_hora = parse_datetime(valor)
+        except ValueError:
+            fecha_hora = None
+        if fecha_hora is None:
+            raise ValidationError({nombre: 'Fecha y hora no válidas.'})
+        if timezone.is_naive(fecha_hora):
+            fecha_hora = timezone.make_aware(fecha_hora)
+        return fecha_hora
 
 
 class SpotAlertasListView(generics.ListAPIView):

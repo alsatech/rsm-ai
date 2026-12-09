@@ -1,5 +1,6 @@
 import io
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 from unittest.mock import Mock, patch
 
 from django.test import TestCase, override_settings
@@ -705,6 +706,26 @@ class SpotAPITest(APITestCase):
         resp = self.client.get('/api/v1/ganado/spot/estado/')
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data['total_posiciones_hoy'], 1)
+
+    def test_posiciones_por_rango_de_fechas(self):
+        ids = {}
+        for dia in (1, 5, 9):
+            ids[dia] = PosicionSpot.objects.create(
+                spot_message_id=900 + dia, lat=29.51, lng=-101.55, message_type='TRACK',
+                bateria='GOOD', dentro_perimetro=True,
+                fecha_hora_spot=datetime(2026, 8, dia, 12, 0, tzinfo=dt_timezone.utc),
+            ).id
+        self._auth(self.admin)
+        url = '/api/v1/ganado/spot/posiciones/'
+
+        respuesta = self.client.get(url, {'desde': '2026-08-02T00:00:00Z', 'hasta': '2026-08-08T00:00:00Z'})
+        self.assertEqual([p['id'] for p in respuesta.data], [ids[5]])
+
+        respuesta = self.client.get(url, {'desde': '2026-08-02T00:00:00Z'})
+        self.assertEqual([p['id'] for p in respuesta.data], [ids[5], ids[9]])
+
+        self.assertEqual(self.client.get(url, {'desde': 'ayer'}).status_code, 400)
+        self.assertEqual(self.client.get(url, {'hasta': '2026-13-40T00:00:00Z'}).status_code, 400)
 
     def test_crear_asignacion_requiere_nombre(self):
         self._auth(self.admin)

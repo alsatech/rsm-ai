@@ -20,14 +20,20 @@ import { CERCAS_RANCHO } from '../../constants/cercasRancho'
 import { useCercasVisibles } from '../../hooks/useCercasVisibles'
 import { useToast } from '../../hooks/useToast'
 
-// 🧪 Modo pruebas — dispositivo en El Paso, TX mientras se prueba el hardware
-// fuera del rancho. Poner en false para volver a operación normal.
-const MODO_PRUEBAS = false
-
-const CENTER = MODO_PRUEBAS ? [31.821106658459094, -106.54663358816666] : [29.515, -101.545]
+const CENTER = [29.515, -101.545]
 const ZOOM = 12
 const REFRESH_MS = 5 * 60 * 1000
 const TICK_MS = 30 * 1000
+const URL_PORTAL_SPOT = 'https://maps.findmespot.com/'
+const COLOR_RASTRO = '#fa7268'
+
+const RANGOS = [
+  { id: 'vivo', label: 'En vivo' },
+  { id: '1h', label: '1 h', horas: 1 },
+  { id: '24h', label: '24 h', horas: 24 },
+  { id: '7d', label: '7 días', horas: 24 * 7 },
+  { id: '1m', label: '1 mes', horas: 24 * 30 },
+]
 
 const PERIMETRO_SANTA_MARGARITA = CERCAS_RANCHO.find((c) => c.nombre === 'SantaMargarita')?.coordenadas ?? []
 
@@ -42,11 +48,6 @@ const TIPO_ALERTA_LABEL = {
   fuera_perimetro: 'Fuera del perímetro',
   bateria_baja: 'Batería baja',
   bateria_critica: 'Batería crítica',
-}
-
-function hoyISO() {
-  // Fecha local (YYYY-MM-DD); toISOString() daría la fecha UTC, un día adelante por la tarde.
-  return new Date().toLocaleDateString('en-CA')
 }
 
 function horaLocal(iso) {
@@ -84,13 +85,6 @@ const iconoUltimaPosicion = L.divIcon({
   iconAnchor: [10, 10],
 })
 
-const iconoFueraPerimetro = L.divIcon({
-  className: '',
-  html: '<div class="spot-marker-alerta">⚠️</div>',
-  iconSize: [32, 32],
-  iconAnchor: [16, 16],
-})
-
 // SPOT reporta lat/lng -99999 cuando el mensaje no trae fix GPS (p.ej. POWER-OFF).
 // Esas coordenadas centinela rompen el fitBounds del mapa (fuerza el zoom al mínimo).
 function tieneCoordenadaValida(p) {
@@ -99,14 +93,48 @@ function tieneCoordenadaValida(p) {
   return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180
 }
 
-function AjustarVista({ posiciones }) {
+function aLatLng(p) {
+  return [parseFloat(p.lat), parseFloat(p.lng)]
+}
+
+// Devuelve los filtros para pedir posiciones, o null si no hay nada que consultar.
+function parametrosPosiciones(seleccion, asignacionActiva) {
+  if (seleccion.tipo === 'asignacion') return { asignacion: seleccion.asignacionId }
+  if (seleccion.tipo === 'fechas') return { desde: seleccion.desde, hasta: seleccion.hasta }
+  if (seleccion.tipo === 'vivo') return asignacionActiva ? { asignacion: asignacionActiva.id } : null
+  const { horas } = RANGOS.find((r) => r.id === seleccion.tipo)
+  return { desde: new Date(Date.now() - horas * 60 * 60 * 1000).toISOString() }
+}
+
+// Encuadra el mapa una sola vez por selección, para no mover la vista en cada actualización.
+function AjustarVista({ clave, puntos }) {
   const map = useMap()
+  const claveAjustada = useRef(null)
   useEffect(() => {
-    if (!posiciones.length) return
-    const bounds = L.latLngBounds(posiciones.map((p) => [parseFloat(p.lat), parseFloat(p.lng)]))
-    map.fitBounds(bounds, { padding: [40, 40], maxZoom: 13 })
-  }, [map, posiciones])
+    if (!puntos.length || claveAjustada.current === clave) return
+    claveAjustada.current = clave
+    map.fitBounds(L.latLngBounds(puntos.map(aLatLng)), { padding: [40, 40], maxZoom: 15 })
+  }, [map, clave, puntos])
   return null
+}
+
+function DetallePosicion({ posicion }) {
+  return (
+    <Popup>
+      <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>
+        {fechaHoraLocal(posicion.fecha_hora_spot)}<br />
+        Batería: {BATERIA_CONFIG[posicion.bateria]?.label ?? posicion.bateria}<br />
+        Tipo: {posicion.message_type}<br />
+        {posicion.dentro_perimetro ? 'Dentro del perímetro' : '⚠️ Fuera del perímetro'}
+      </span>
+    </Popup>
+  )
+}
+
+function claseBoton(activo) {
+  return `min-h-11 shrink-0 rounded-xl border-2 px-3 text-sm font-bold transition ${
+    activo ? 'border-highlight bg-accent text-highlight' : 'border-border bg-card text-text-secondary hover:border-accent'
+  }`
 }
 
 function descargarCSV(posiciones) {
@@ -136,16 +164,15 @@ export default function SpotTrace() {
   const [rastroVisible, setRastroVisible] = useState(true)
   const [corraletasVisibles, setCorraletasVisibles] = useState(true)
 
-  const [fecha, setFecha] = useState(hoyISO())
+  const [seleccion, setSeleccion] = useState({ tipo: 'vivo' })
+  const [panel, setPanel] = useState(null) // null · 'alertas' · 'recorridos' · 'fechas' · 'tabla'
+  const [fechas, setFechas] = useState({ desde: '', hasta: '' })
   const [estado, setEstado] = useState(null)
   const [alertas, setAlertas] = useState([])
   const [posiciones, setPosiciones] = useState([])
   const [corraletas, setCorraletas] = useState([])
   const [recorridosHoy, setRecorridosHoy] = useState([])
   const [historialAsignaciones, setHistorialAsignaciones] = useState([])
-  const [asignacionSeleccionada, setAsignacionSeleccionada] = useState(null)
-  // null = lista (sin mapa) · 'asignacion' = viendo el rastro de una asignación del historial · 'fecha' = viendo el rastro de un día
-  const [vistaMapa, setVistaMapa] = useState(null)
 
   const [cargando, setCargando] = useState(true)
   const [actualizando, setActualizando] = useState(false)
@@ -155,38 +182,30 @@ export default function SpotTrace() {
   const [formAsignacion, setFormAsignacion] = useState({ nombre: '', recorrido: '', notas: '' })
   const [guardandoAsignacion, setGuardandoAsignacion] = useState(false)
 
-  const fechaRef = useRef(fecha)
-  useEffect(() => {
-    fechaRef.current = fecha
-  }, [fecha])
+  // Descarta respuestas atrasadas si el usuario cambia de periodo antes de que lleguen.
+  const consultaRef = useRef(0)
 
-  const asignacionRef = useRef(null)
-  useEffect(() => {
-    asignacionRef.current = asignacionSeleccionada?.id ?? null
-  }, [asignacionSeleccionada])
-
-  const cargarDatos = useCallback(async ({ mostrarSpinner } = {}) => {
-    if (mostrarSpinner) setActualizando(true)
+  const cargarDatos = useCallback(async () => {
+    const consulta = ++consultaRef.current
+    setActualizando(true)
     try {
-      const paramsPosiciones = asignacionRef.current
-        ? { asignacion: asignacionRef.current }
-        : { fecha: fechaRef.current }
-      const [estadoResp, alertasResp, posicionesResp] = await Promise.all([
-        getSpotEstado(),
-        getSpotAlertas(),
-        getSpotPosiciones(paramsPosiciones),
-      ])
+      const [estadoResp, alertasResp] = await Promise.all([getSpotEstado(), getSpotAlertas()])
+      const params = parametrosPosiciones(seleccion, estadoResp.data.asignacion_activa)
+      const datos = params ? (await getSpotPosiciones(params)).data : []
+      if (consulta !== consultaRef.current) return
       setEstado(estadoResp.data)
       setAlertas(alertasResp.data)
-      setPosiciones(posicionesResp.data)
+      setPosiciones(datos)
       setUltimaActualizacion(new Date())
     } catch {
-      showToast('No se pudo actualizar el estado de SPOT Trace.', 'error')
+      if (consulta === consultaRef.current) showToast('No se pudo actualizar el estado de SPOT Trace.', 'error')
     } finally {
-      setActualizando(false)
-      setCargando(false)
+      if (consulta === consultaRef.current) {
+        setActualizando(false)
+        setCargando(false)
+      }
     }
-  }, [showToast])
+  }, [seleccion, showToast])
 
   const cargarHistorial = useCallback(() => {
     getSpotAsignaciones().then(({ data }) => setHistorialAsignaciones(data)).catch(() => {})
@@ -194,34 +213,15 @@ export default function SpotTrace() {
 
   useEffect(() => {
     getCorraletas().then(({ data }) => setCorraletas(data)).catch(() => {})
-    getRecorridos({ fecha: hoyISO() }).then(({ data }) => setRecorridosHoy(data)).catch(() => {})
+    getRecorridos({ fecha: new Date().toLocaleDateString('en-CA') })
+      .then(({ data }) => setRecorridosHoy(data))
+      .catch(() => {})
     cargarHistorial()
   }, [cargarHistorial])
 
   useEffect(() => {
-    setCargando(true)
     cargarDatos()
-  }, [fecha, asignacionSeleccionada, cargarDatos])
-
-  const handleSeleccionarAsignacion = (a) => {
-    setAsignacionSeleccionada({ id: a.id, nombre: a.nombre || 'Sin nombre' })
-    setVistaMapa('asignacion')
-  }
-
-  const handleVerPorFecha = () => {
-    setAsignacionSeleccionada(null)
-    setVistaMapa('fecha')
-  }
-
-  const handleVolverLista = () => setVistaMapa(null)
-
-  const handleLimpiarSeleccion = () => {
-    setAsignacionSeleccionada(null)
-    setVistaMapa(null)
-  }
-
-  useEffect(() => {
-    const interval = setInterval(() => cargarDatos({ mostrarSpinner: true }), REFRESH_MS)
+    const interval = setInterval(cargarDatos, REFRESH_MS)
     return () => clearInterval(interval)
   }, [cargarDatos])
 
@@ -230,15 +230,31 @@ export default function SpotTrace() {
     return () => clearInterval(interval)
   }, [])
 
-  const minutosSinSenal = minutosDesde(estado?.ultima_posicion?.fecha_hora_spot, ahora)
-  const bateriaInfo = estado?.ultima_posicion
-    ? BATERIA_CONFIG[estado.ultima_posicion.bateria] ?? BATERIA_CONFIG.GOOD
-    : null
-  const fueraDePerimetro = !MODO_PRUEBAS && estado?.ultima_posicion && !estado.ultima_posicion.dentro_perimetro
-  const posicionesConFix = useMemo(() => posiciones.filter(tieneCoordenadaValida), [posiciones])
-  const posicionesFuera = MODO_PRUEBAS ? [] : posicionesConFix.filter((p) => !p.dentro_perimetro)
-  const ultimaPosicionHoy = posicionesConFix.length ? posicionesConFix[posicionesConFix.length - 1] : null
-  const alertasVisibles = MODO_PRUEBAS ? alertas.filter((a) => a.tipo !== 'fuera_perimetro') : alertas
+  const cambiarSeleccion = (nueva) => {
+    setPosiciones([])
+    setCargando(true)
+    setSeleccion(nueva)
+  }
+
+  const alternarPanel = (nombre) => setPanel((actual) => (actual === nombre ? null : nombre))
+
+  const handleMostrarFechas = (e) => {
+    e.preventDefault()
+    const desde = new Date(fechas.desde)
+    const hasta = new Date(fechas.hasta)
+    if (desde > hasta) {
+      showToast('La fecha inicial debe ser anterior a la final.', 'alerta')
+      return
+    }
+    hasta.setSeconds(59, 999)
+    cambiarSeleccion({ tipo: 'fechas', desde: desde.toISOString(), hasta: hasta.toISOString() })
+    setPanel(null)
+  }
+
+  const handleSeleccionarAsignacion = (a) => {
+    cambiarSeleccion({ tipo: 'asignacion', asignacionId: a.id, nombre: a.nombre || 'Sin nombre' })
+    setPanel(null)
+  }
 
   const handleActivarAsignacion = async (e) => {
     e.preventDefault()
@@ -295,8 +311,20 @@ export default function SpotTrace() {
     [recorridosHoy],
   )
 
+  const ultima = estado?.ultima_posicion
+  const minutosSinSenal = minutosDesde(ultima?.fecha_hora_spot, ahora)
+  const bateriaInfo = ultima ? BATERIA_CONFIG[ultima.bateria] ?? BATERIA_CONFIG.GOOD : null
+  const posicionesConFix = useMemo(() => posiciones.filter(tieneCoordenadaValida), [posiciones])
+  // En vivo sin recorrido activo se muestra la última posición conocida del dispositivo.
+  const puntos = useMemo(() => {
+    if (posicionesConFix.length || cargando || seleccion.tipo !== 'vivo') return posicionesConFix
+    return ultima && tieneCoordenadaValida(ultima) ? [ultima] : []
+  }, [posicionesConFix, cargando, seleccion.tipo, ultima])
+  const puntoFinal = puntos.length ? puntos[puntos.length - 1] : null
+  const claveVista = JSON.stringify(seleccion)
+
   return (
-    <div className="min-h-svh bg-bg px-4 py-4">
+    <div className="min-h-svh space-y-3 bg-bg px-2 py-3 sm:px-4">
       <style>{`
         .spot-marker-dot {
           position: absolute; inset: 4px; border-radius: 50%;
@@ -314,104 +342,86 @@ export default function SpotTrace() {
         }
       `}</style>
 
-      {MODO_PRUEBAS && (
-        <div className="mb-4 rounded-2xl border-2 border-warning bg-card px-4 py-3 text-center text-sm font-bold text-warning">
-          🧪 Modo pruebas activo — El Paso, TX
-        </div>
+      {/* Estado resumido del dispositivo */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl border border-border bg-card px-4 py-2 text-sm">
+        <span className="font-bold text-highlight">🛰️ RSM2026</span>
+        <span className="text-text-secondary">
+          Señal <span className="font-mono text-text">{textoMinutos(minutosSinSenal)}</span>
+        </span>
+        {bateriaInfo && (
+          <span className={`font-bold ${bateriaInfo.text}`}>{bateriaInfo.icon} Batería {bateriaInfo.label.toLowerCase()}</span>
+        )}
+        {ultima && (
+          <span className={`font-bold ${ultima.dentro_perimetro ? 'text-highlight' : 'text-error'}`}>
+            {ultima.dentro_perimetro ? '✅ Dentro del perímetro' : '⚠️ FUERA del perímetro'}
+          </span>
+        )}
+        {estado && !estado.asignacion_activa && (
+          <span className="font-semibold text-warning">⏸️ Sin recorrido activo</span>
+        )}
+      </div>
+
+      {/* Periodo */}
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {RANGOS.map((r) => (
+          <button key={r.id} type="button" onClick={() => cambiarSeleccion({ tipo: r.id })} className={claseBoton(seleccion.tipo === r.id)}>
+            {r.label}
+          </button>
+        ))}
+        <button type="button" onClick={() => alternarPanel('fechas')} className={claseBoton(seleccion.tipo === 'fechas' || panel === 'fechas')}>
+          📅 Fechas
+        </button>
+      </div>
+
+      {/* Herramientas */}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => alternarPanel('recorridos')} className={claseBoton(panel === 'recorridos' || seleccion.tipo === 'asignacion')}>
+          🎯 Recorridos
+        </button>
+        <button type="button" onClick={() => alternarPanel('alertas')} className={claseBoton(panel === 'alertas')}>
+          🔔 Alertas
+          {alertas.length > 0 && (
+            <span className="ml-2 rounded-full bg-error px-2 py-0.5 text-xs text-bg">{alertas.length}</span>
+          )}
+        </button>
+        <button type="button" onClick={() => alternarPanel('tabla')} className={claseBoton(panel === 'tabla')}>
+          📋 Tabla
+        </button>
+        <button type="button" onClick={cargarDatos} disabled={actualizando} className={`${claseBoton(false)} disabled:opacity-50`}>
+          {actualizando ? 'Actualizando...' : '↻ Actualizar'}
+        </button>
+        <a href={URL_PORTAL_SPOT} target="_blank" rel="noreferrer" className={`${claseBoton(false)} flex items-center`}>
+          Abrir en SPOT ↗
+        </a>
+      </div>
+
+      {panel === 'fechas' && (
+        <form onSubmit={handleMostrarFechas} className="grid gap-3 rounded-2xl border border-border bg-card p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          {[['desde', 'Desde'], ['hasta', 'Hasta']].map(([campo, etiqueta]) => (
+            <label key={campo} className="block text-sm font-medium text-text-secondary">
+              {etiqueta}
+              <input
+                type="datetime-local"
+                required
+                value={fechas[campo]}
+                onChange={(e) => setFechas((f) => ({ ...f, [campo]: e.target.value }))}
+                className="mt-1 min-h-11 w-full rounded-lg border border-border bg-bg px-3 text-sm text-text outline-none focus:border-highlight"
+              />
+            </label>
+          ))}
+          <button type="submit" className="min-h-11 rounded-xl bg-accent px-6 text-sm font-bold text-highlight">
+            Mostrar
+          </button>
+        </form>
       )}
 
-      <div className="flex flex-col gap-4 lg:flex-row">
-        {/* Columna izquierda — panel de estado */}
-        <aside className="w-full shrink-0 space-y-4 lg:w-80">
-          {/* Estado del dispositivo */}
-          <div className="rounded-2xl border border-border bg-card p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <p className="text-sm font-bold uppercase tracking-wide text-text-secondary">Estado del dispositivo</p>
-              <button
-                type="button"
-                onClick={() => cargarDatos({ mostrarSpinner: true })}
-                disabled={actualizando}
-                className="rounded-lg border border-border px-2 py-1 text-xs font-semibold text-text-secondary transition hover:border-accent disabled:opacity-50"
-              >
-                {actualizando ? '...' : '🔄'}
-              </button>
-            </div>
-
-            {cargando ? (
-              <p className="text-sm text-text-secondary">Cargando...</p>
-            ) : (
-              <div className="space-y-2 text-sm">
-                <p className="font-bold text-highlight">RSM2026 🛰️</p>
-                {!estado?.asignacion_activa && estado?.ultima_posicion && (
-                  <p className="rounded-lg border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs font-semibold text-warning">
-                    ⏸️ Rastreo pausado (sin asignación activa) — mostrando la última posición conocida
-                  </p>
-                )}
-                <div className="flex items-center justify-between">
-                  <span className="text-text-secondary">Última señal</span>
-                  <span className="font-mono text-text">{textoMinutos(minutosSinSenal)}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-text-secondary">Batería</span>
-                  {bateriaInfo ? (
-                    <span className={`rounded-full border px-2 py-0.5 text-xs font-bold ${bateriaInfo.bg} ${bateriaInfo.text} ${bateriaInfo.border}`}>
-                      {bateriaInfo.icon} {bateriaInfo.label}
-                    </span>
-                  ) : (
-                    <span className="text-text-secondary">—</span>
-                  )}
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-text-secondary">Perímetro</span>
-                  <span className={fueraDePerimetro ? 'font-bold text-error' : 'font-bold text-highlight'}>
-                    {estado?.ultima_posicion ? (fueraDePerimetro ? '⚠️ FUERA' : '✅ Sí') : '—'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-text-secondary">Posiciones hoy</span>
-                  <span className="font-mono text-text">{estado?.total_posiciones_hoy ?? 0}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-text-secondary">Asignación</span>
-                  <span className="text-right text-text">
-                    {estado?.asignacion_activa
-                      ? (estado.asignacion_activa.recorrido_fecha
-                        ? `Recorrido ${estado.asignacion_activa.recorrido_fecha}`
-                        : 'Sin recorrido vinculado')
-                      : 'Sin asignación activa'}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => cargarDatos({ mostrarSpinner: true })}
-              disabled={actualizando}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-highlight py-2 text-sm font-bold text-highlight transition hover:bg-accent disabled:opacity-50"
-            >
-              {actualizando ? 'Actualizando...' : '↻ Actualizar ahora'}
-            </button>
-            {ultimaActualizacion && (
-              <p className="mt-2 text-center text-xs text-text-secondary">
-                Última actualización: {horaLocal(ultimaActualizacion.toISOString())}
-              </p>
-            )}
-          </div>
-
-          {/* Alertas activas */}
-          <div className="rounded-2xl border border-border bg-card p-4">
-            <p className="mb-3 flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-text-secondary">
-              Alertas activas
-              {alertasVisibles.length > 0 && (
-                <span className="rounded-full bg-error px-2 py-0.5 text-xs font-bold text-bg">{alertasVisibles.length}</span>
-              )}
-            </p>
-            {alertasVisibles.length === 0 ? (
+      {panel === 'alertas' && (
+        <div className="rounded-2xl border border-border bg-card p-4">
+            {alertas.length === 0 ? (
               <p className="text-sm text-text-secondary">✅ Sin alertas activas</p>
             ) : (
               <div className="space-y-2">
-                {alertasVisibles.map((a) => (
+                {alertas.map((a) => (
                   <div key={a.id} className="rounded-xl border border-error/40 bg-bg p-3">
                     <p className="text-xs font-bold uppercase text-error">{TIPO_ALERTA_LABEL[a.tipo] ?? a.tipo}</p>
                     <p className="mt-1 text-sm text-text">{a.mensaje}</p>
@@ -429,11 +439,13 @@ export default function SpotTrace() {
                 ))}
               </div>
             )}
-          </div>
+        </div>
+      )}
 
-          {/* Asignación */}
-          <div className="rounded-2xl border border-border bg-card p-4">
-            <p className="mb-3 text-sm font-bold uppercase tracking-wide text-text-secondary">Asignación</p>
+      {panel === 'recorridos' && (
+        <div className="grid gap-4 rounded-2xl border border-border bg-card p-4 lg:grid-cols-2">
+          <div>
+            <p className="mb-3 text-sm font-bold uppercase tracking-wide text-text-secondary">Recorrido actual</p>
             {estado?.asignacion_activa ? (
               <div className="space-y-3 text-sm">
                 <p className="font-bold text-highlight">{estado.asignacion_activa.nombre || 'Sin nombre'}</p>
@@ -453,7 +465,7 @@ export default function SpotTrace() {
                   onClick={() => handleSeleccionarAsignacion(estado.asignacion_activa)}
                   className="w-full rounded-xl border-2 border-highlight py-2 text-sm font-bold text-highlight transition hover:bg-accent"
                 >
-                  🗺️ Ver mapa en vivo
+                  🗺️ Ver este recorrido
                 </button>
                 <button
                   type="button"
@@ -513,238 +525,142 @@ export default function SpotTrace() {
               </form>
             )}
 
-            <div className="mt-4 border-t border-border pt-3">
-              <div className="mb-2 flex items-center justify-between">
-                <p className="text-xs font-bold uppercase tracking-wide text-text-secondary">
-                  Historial de recorridos
-                </p>
-                <button
-                  type="button"
-                  onClick={handleVerPorFecha}
-                  className={`rounded-lg border px-2 py-1 text-xs font-bold transition ${
-                    vistaMapa === 'fecha'
-                      ? 'border-highlight bg-highlight/10 text-highlight'
-                      : 'border-border text-text-secondary hover:border-accent'
-                  }`}
-                >
-                  📅 Ver por fecha
-                </button>
-              </div>
-              {historialAsignaciones.filter((a) => !a.activa).length === 0 ? (
-                <p className="text-xs text-text-secondary">Aún no hay recorridos cerrados.</p>
-              ) : (
-                <div className="max-h-56 space-y-2 overflow-y-auto">
-                  {historialAsignaciones.filter((a) => !a.activa).map((a) => {
-                    const seleccionada = vistaMapa === 'asignacion' && asignacionSeleccionada?.id === a.id
-                    return (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => handleSeleccionarAsignacion(a)}
-                        className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition ${
-                          seleccionada
-                            ? 'border-highlight bg-highlight/10'
-                            : 'border-border bg-bg hover:border-accent'
-                        }`}
-                      >
-                        <p className="font-semibold text-text">
-                          {seleccionada && '🎯 '}{a.nombre || 'Sin nombre'}
-                        </p>
-                        <p className="mt-0.5 text-text-secondary">
-                          {fechaHoraLocal(a.fecha_inicio)} — {a.fecha_fin ? fechaHoraLocal(a.fecha_fin) : 'en curso'}
-                        </p>
-                        {a.notas && <p className="mt-0.5 text-text-secondary">📝 {a.notas}</p>}
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
           </div>
-        </aside>
-
-        {/* Columna derecha — mapa (solo visible al elegir un recorrido del historial o una fecha) */}
-        {vistaMapa === null ? (
-          <div className="flex min-w-0 flex-1 items-center justify-center rounded-2xl border border-dashed border-border bg-card p-10 text-center">
-            <div>
-              <p className="text-3xl">🗺️</p>
-              <p className="mt-2 text-sm font-semibold text-text">Elige un recorrido del historial para ver el mapa</p>
-              <p className="mt-1 text-xs text-text-secondary">
-                O usa "📅 Ver por fecha" para revisar las posiciones crudas de un día.
-              </p>
-            </div>
-          </div>
-        ) : (
-        <div className="min-w-0 flex-1 space-y-4">
-          <button
-            type="button"
-            onClick={handleVolverLista}
-            className="flex items-center gap-2 text-sm font-semibold text-text-secondary hover:text-text"
-          >
-            ← Volver al historial
-          </button>
-          <div className="relative overflow-hidden rounded-2xl" style={{ minHeight: '500px', height: '65svh' }}>
-            {/* Selector de fecha / prueba seleccionada */}
-            <div className="absolute left-2 top-2 z-[1000]">
-              {asignacionSeleccionada ? (
-                <button
-                  type="button"
-                  onClick={handleLimpiarSeleccion}
-                  className="flex items-center gap-2 rounded-lg border-2 border-highlight bg-bg/90 px-2 py-1.5 text-xs font-bold text-highlight backdrop-blur-sm"
-                >
-                  🎯 {asignacionSeleccionada.nombre} <span className="text-text-secondary">✕</span>
-                </button>
-              ) : (
-                <input
-                  type="date"
-                  value={fecha}
-                  max={hoyISO()}
-                  onChange={(e) => setFecha(e.target.value)}
-                  className="rounded-lg border-2 border-border bg-bg/90 px-2 py-1.5 text-xs font-semibold text-text outline-none backdrop-blur-sm focus:border-highlight"
-                />
-              )}
-            </div>
-
-            {/* Toggles */}
-            <div className="absolute right-2 top-2 z-[1000] flex flex-col items-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => setRastroVisible((v) => !v)}
-                className={`rounded-lg border-2 px-3 py-1.5 text-xs font-bold backdrop-blur-sm transition ${
-                  rastroVisible
-                    ? 'border-highlight bg-highlight/20 text-highlight'
-                    : 'border-border bg-bg/80 text-text-secondary hover:border-accent'
-                }`}
-              >
-                🛰️ Rastro SPOT
-              </button>
-              <button
-                type="button"
-                onClick={toggleCercas}
-                className={`rounded-lg border-2 px-3 py-1.5 text-xs font-bold backdrop-blur-sm transition ${
-                  cercasVisibles
-                    ? 'border-highlight bg-highlight/20 text-highlight'
-                    : 'border-border bg-bg/80 text-text-secondary hover:border-accent'
-                }`}
-              >
-                🔲 Cercas
-              </button>
-              <button
-                type="button"
-                onClick={() => setCorraletasVisibles((v) => !v)}
-                className={`rounded-lg border-2 px-3 py-1.5 text-xs font-bold backdrop-blur-sm transition ${
-                  corraletasVisibles
-                    ? 'border-highlight bg-highlight/20 text-highlight'
-                    : 'border-border bg-bg/80 text-text-secondary hover:border-accent'
-                }`}
-              >
-                🐄 Corraletas
-              </button>
-            </div>
-
-            {actualizando && (
-              <div className="absolute bottom-2 left-2 z-[1000] rounded-lg border border-highlight bg-bg/90 px-3 py-1.5 text-xs font-bold text-highlight backdrop-blur-sm">
-                Actualizando...
+          <div>
+            <p className="mb-3 text-sm font-bold uppercase tracking-wide text-text-secondary">Historial de recorridos</p>
+            {historialAsignaciones.filter((a) => !a.activa).length === 0 ? (
+              <p className="text-sm text-text-secondary">Aún no hay recorridos cerrados.</p>
+            ) : (
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {historialAsignaciones.filter((a) => !a.activa).map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => handleSeleccionarAsignacion(a)}
+                    className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition ${
+                      seleccion.asignacionId === a.id ? 'border-highlight bg-highlight/10' : 'border-border bg-bg hover:border-accent'
+                    }`}
+                  >
+                    <p className="font-semibold text-text">{a.nombre || 'Sin nombre'}</p>
+                    <p className="mt-0.5 text-text-secondary">
+                      {fechaHoraLocal(a.fecha_inicio)} — {a.fecha_fin ? fechaHoraLocal(a.fecha_fin) : 'en curso'}
+                    </p>
+                    {a.notas && <p className="mt-0.5 text-text-secondary">📝 {a.notas}</p>}
+                  </button>
+                ))}
               </div>
             )}
-
-            <MapContainer center={CENTER} zoom={ZOOM} style={{ height: '100%', width: '100%' }}>
-              <TileLayer
-                attribution='Tiles &copy; <a href="https://www.esri.com">Esri</a>'
-                url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-              />
-
-              <AjustarVista posiciones={posicionesConFix} />
-
-              {PERIMETRO_SANTA_MARGARITA.length > 0 && (
-                <Polygon
-                  positions={PERIMETRO_SANTA_MARGARITA}
-                  pathOptions={{ color: '#FFA500', weight: 4, fillOpacity: 0 }}
-                />
-              )}
-
-              {cercasVisibles && <CapaCercas />}
-
-              {corraletasVisibles && corraletas.map((c) => (
-                <CircleMarker
-                  key={c.id}
-                  center={[parseFloat(c.lat), parseFloat(c.lng)]}
-                  radius={4}
-                  pathOptions={{ color: '#0a0f0d', fillColor: '#ffffff', fillOpacity: 0.9, weight: 1 }}
-                >
-                  <Tooltip direction="top" offset={[0, -4]} opacity={0.95}>
-                    <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>{c.nombre}</span>
-                  </Tooltip>
-                </CircleMarker>
-              ))}
-
-              {rastroVisible && posicionesConFix.length > 1 && (
-                <Polyline
-                  positions={posicionesConFix.map((p) => [parseFloat(p.lat), parseFloat(p.lng)])}
-                  pathOptions={{ color: '#60a5fa', weight: 3, opacity: 0.85 }}
-                />
-              )}
-
-              {rastroVisible && posicionesConFix.map((p) => {
-                const esUltima = p.id === ultimaPosicionHoy?.id
-                if (esUltima) return null
-                return (
-                  <CircleMarker
-                    key={p.id}
-                    center={[parseFloat(p.lat), parseFloat(p.lng)]}
-                    radius={4}
-                    pathOptions={{ color: '#0a0f0d', fillColor: '#60a5fa', fillOpacity: 0.9, weight: 1 }}
-                  >
-                    <Popup>
-                      <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>
-                        {fechaHoraLocal(p.fecha_hora_spot)}<br />
-                        Batería: {BATERIA_CONFIG[p.bateria]?.label ?? p.bateria}<br />
-                        Tipo: {p.message_type}
-                      </span>
-                    </Popup>
-                  </CircleMarker>
-                )
-              })}
-
-              {rastroVisible && ultimaPosicionHoy && (
-                <Marker
-                  position={[parseFloat(ultimaPosicionHoy.lat), parseFloat(ultimaPosicionHoy.lng)]}
-                  icon={iconoUltimaPosicion}
-                >
-                  <Popup>
-                    <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>
-                      Última posición<br />
-                      {fechaHoraLocal(ultimaPosicionHoy.fecha_hora_spot)}<br />
-                      Batería: {BATERIA_CONFIG[ultimaPosicionHoy.bateria]?.label ?? ultimaPosicionHoy.bateria}<br />
-                      Tipo: {ultimaPosicionHoy.message_type}
-                    </span>
-                  </Popup>
-                </Marker>
-              )}
-
-              {rastroVisible && posicionesFuera.map((p) => (
-                <Marker
-                  key={`fuera-${p.id}`}
-                  position={[parseFloat(p.lat), parseFloat(p.lng)]}
-                  icon={iconoFueraPerimetro}
-                >
-                  <Popup>
-                    <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>
-                      ⚠️ Fuera del perímetro<br />
-                      {fechaHoraLocal(p.fecha_hora_spot)}
-                    </span>
-                  </Popup>
-                </Marker>
-              ))}
-            </MapContainer>
           </div>
+        </div>
+      )}
 
-          {/* Historial */}
-          <div className="rounded-2xl border border-border bg-card p-4">
+      {/* Mapa */}
+      <div className="relative isolate overflow-hidden rounded-2xl border border-border" style={{ height: '70svh', minHeight: '420px' }}>
+        <MapContainer center={CENTER} zoom={ZOOM} preferCanvas style={{ height: '100%', width: '100%' }}>
+          <TileLayer
+            attribution='Tiles &copy; <a href="https://www.esri.com">Esri</a>'
+            url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+          />
+          {/* Calles y nombres de lugares sobre el satélite */}
+          <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}" />
+          <TileLayer url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}" />
+
+          <AjustarVista clave={claveVista} puntos={puntos} />
+
+          {PERIMETRO_SANTA_MARGARITA.length > 0 && (
+            <Polygon positions={PERIMETRO_SANTA_MARGARITA} pathOptions={{ color: '#FFA500', weight: 4, fillOpacity: 0 }} />
+          )}
+
+          {cercasVisibles && <CapaCercas />}
+
+          {corraletasVisibles && corraletas.map((c) => (
+            <CircleMarker
+              key={c.id}
+              center={aLatLng(c)}
+              radius={4}
+              pathOptions={{ color: '#0a0f0d', fillColor: '#ffffff', fillOpacity: 0.9, weight: 1 }}
+            >
+              <Tooltip direction="top" offset={[0, -4]} opacity={0.95}>
+                <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>{c.nombre}</span>
+              </Tooltip>
+            </CircleMarker>
+          ))}
+
+          {rastroVisible && puntos.length > 1 && (
+            <Polyline positions={puntos.map(aLatLng)} pathOptions={{ color: COLOR_RASTRO, weight: 3, opacity: 0.9 }} />
+          )}
+
+          {rastroVisible && puntos.slice(0, -1).map((p) => (
+            <CircleMarker
+              key={p.id}
+              center={aLatLng(p)}
+              radius={6}
+              pathOptions={{
+                color: '#ffffff',
+                weight: 1.5,
+                fillColor: p.message_type === 'TRACK' ? '#16a34a' : '#6b7280',
+                fillOpacity: 1,
+              }}
+            >
+              <DetallePosicion posicion={p} />
+            </CircleMarker>
+          ))}
+
+          {puntoFinal && (
+            <Marker position={aLatLng(puntoFinal)} icon={iconoUltimaPosicion}>
+              <Tooltip permanent direction="bottom" offset={[0, 10]} opacity={1}>
+                <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px', fontWeight: 700 }}>RSM2026</span>
+              </Tooltip>
+              <DetallePosicion posicion={puntoFinal} />
+            </Marker>
+          )}
+        </MapContainer>
+
+        {/* Capas */}
+        <div className="absolute right-2 top-2 z-[1000] flex flex-col items-end gap-1.5">
+          {[
+            ['🛰️ Rastro', rastroVisible, () => setRastroVisible((v) => !v)],
+            ['🔲 Cercas', cercasVisibles, toggleCercas],
+            ['🐄 Corraletas', corraletasVisibles, () => setCorraletasVisibles((v) => !v)],
+          ].map(([etiqueta, activo, alternar]) => (
+            <button
+              key={etiqueta}
+              type="button"
+              onClick={alternar}
+              className={`rounded-lg border-2 px-3 py-2 text-xs font-bold backdrop-blur-sm transition ${
+                activo ? 'border-highlight bg-bg/90 text-highlight' : 'border-border bg-bg/70 text-text-secondary'
+              }`}
+            >
+              {etiqueta}
+            </button>
+          ))}
+        </div>
+
+        {/* Resumen de lo que se está viendo */}
+        <div className="absolute bottom-5 left-2 z-[1000] max-w-[85%] rounded-lg border border-border bg-bg/90 px-3 py-2 text-xs text-text backdrop-blur-sm">
+          {seleccion.tipo === 'asignacion' && <p className="font-bold text-highlight">🎯 {seleccion.nombre}</p>}
+          {seleccion.tipo === 'fechas' && (
+            <p className="font-bold text-highlight">{fechaHoraLocal(seleccion.desde)} — {fechaHoraLocal(seleccion.hasta)}</p>
+          )}
+          <p>
+            {cargando
+              ? 'Cargando...'
+              : posicionesConFix.length
+                ? `Posiciones: ${posicionesConFix.length}`
+                : puntoFinal
+                  ? `Última posición conocida: ${fechaHoraLocal(puntoFinal.fecha_hora_spot)}`
+                  : 'Sin posiciones en este periodo'}
+          </p>
+          {ultimaActualizacion && (
+            <p className="text-text-secondary">Actualizado: {horaLocal(ultimaActualizacion.toISOString())}</p>
+          )}
+        </div>
+      </div>
+
+      {panel === 'tabla' && (
+        <div className="rounded-2xl border border-border bg-card p-4">
             <div className="mb-3 flex items-center justify-between">
-              <p className="text-sm font-bold uppercase tracking-wide text-text-secondary">
-                Historial — {asignacionSeleccionada ? asignacionSeleccionada.nombre : fecha}
-              </p>
+              <p className="text-sm font-bold uppercase tracking-wide text-text-secondary">Posiciones</p>
               <button
                 type="button"
                 onClick={() => descargarCSV(posiciones)}
@@ -758,9 +674,9 @@ export default function SpotTrace() {
             {cargando ? (
               <p className="text-sm text-text-secondary">Cargando...</p>
             ) : posiciones.length === 0 ? (
-              <p className="text-sm text-text-secondary">Sin posiciones registradas para esta fecha.</p>
+              <p className="text-sm text-text-secondary">Sin posiciones en este periodo.</p>
             ) : (
-              <div className="max-h-80 overflow-y-auto">
+              <div className="max-h-80 overflow-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="sticky top-0 bg-card text-xs uppercase text-text-secondary">
                     <tr>
@@ -797,10 +713,8 @@ export default function SpotTrace() {
                 </table>
               </div>
             )}
-          </div>
         </div>
-        )}
-      </div>
+      )}
     </div>
   )
 }
