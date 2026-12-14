@@ -443,15 +443,27 @@ class CambioAceite(models.Model):
 
 
 class MovimientoVehiculo(models.Model):
-    """Bitácora manual de movimientos de mantenimiento de un vehículo."""
+    """Registro de mantenimiento de un vehículo (antes "movimientos de mantenimiento")."""
 
     vehiculo = models.ForeignKey(Vehiculo, on_delete=models.CASCADE, related_name='movimientos')
     fecha = models.DateField(default=timezone.localdate)
     concepto = models.CharField(max_length=200)  # a qué se le dio mantenimiento
     solicitado_por = models.CharField(max_length=150)
     motivo = models.TextField()
-    requirio_compra = models.BooleanField(default=False)
-    piezas = models.TextField(blank=True)  # obligatorio si requirio_compra
+    uso_piezas = models.BooleanField(default=False)  # antes `requirio_compra`; las piezas se ligan a Inventario/Taller
+    class TipoMantenimiento(models.TextChoices):
+        INTERNO = 'interno', 'Interno'
+        EXTERNO = 'externo', 'Externo'
+
+    # Externo = lo hizo un taller o mecánico del catálogo de Proveedores y tiene costo; interno = lo hizo el personal.
+    tipo_mantenimiento = models.CharField(max_length=10, choices=TipoMantenimiento.choices, default=TipoMantenimiento.INTERNO)
+    # Gasto del mantenimiento externo (taller, mecánico, refacciones). Con `factura` se puede jalar a Facturación.
+    costo = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    proveedor = models.ForeignKey(
+        'proveedores.Proveedor', null=True, blank=True, on_delete=models.SET_NULL, related_name='mantenimientos_flota',
+    )
+    factura = models.FileField(upload_to='flota/mantenimientos/%Y/%m/', null=True, blank=True)
+    piezas = models.TextField(blank=True)  # texto libre LEGADO de registros anteriores; ya no se captura
     registrado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='movimientos_vehiculo_registrados'
     )
@@ -459,8 +471,26 @@ class MovimientoVehiculo(models.Model):
 
     class Meta:
         ordering = ['-fecha', '-created_at']
-        verbose_name = 'Movimiento de vehículo'
-        verbose_name_plural = 'Movimientos de vehículos'
+        verbose_name = 'Registro de mantenimiento'
+        verbose_name_plural = 'Registros de mantenimiento'
 
     def __str__(self):
         return f'{self.vehiculo.nombre} — {self.concepto} ({self.fecha:%Y-%m-%d})'
+
+
+class PiezaMantenimiento(models.Model):
+    """Pieza del Taller (Inventario) usada en un registro de mantenimiento. Cada una descuenta stock
+    mediante una salida de Inventario, que queda ligada aquí."""
+
+    movimiento = models.ForeignKey(MovimientoVehiculo, on_delete=models.CASCADE, related_name='piezas_usadas')
+    producto = models.ForeignKey('inventario.Producto', on_delete=models.PROTECT, related_name='usos_mantenimiento')
+    cantidad = models.DecimalField(max_digits=10, decimal_places=2)
+    movimiento_inventario = models.OneToOneField(
+        'inventario.MovimientoInventario', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='pieza_mantenimiento',
+    )
+
+    class Meta:
+        verbose_name = 'Pieza de mantenimiento'
+        verbose_name_plural = 'Piezas de mantenimiento'
+        constraints = [models.UniqueConstraint(fields=['movimiento', 'producto'], name='una_linea_por_producto_y_registro')]

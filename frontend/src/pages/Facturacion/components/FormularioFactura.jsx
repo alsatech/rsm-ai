@@ -2,7 +2,8 @@ import { useState } from 'react'
 
 import { createFactura, updateFactura } from '../../../api/facturacion'
 import { useToast } from '../../../hooks/useToast'
-import { MODULO_ORIGEN_OPCIONES } from '../constants'
+import { MODULO_ORIGEN_OPCIONES, formatMesLabel } from '../constants'
+import FacturaParecida from './FacturaParecida'
 
 const inputClass =
   'w-full rounded-lg border border-border bg-bg px-4 py-3 text-base text-text outline-none focus:border-highlight'
@@ -10,6 +11,7 @@ const inputClass =
 export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
   const { showToast } = useToast()
   const [fecha, setFecha] = useState(factura?.fecha ?? '')
+  const [mesReporte, setMesReporte] = useState(factura?.mes_reporte ?? '')
   const [numeroFactura, setNumeroFactura] = useState(factura?.numero_factura ?? '')
   const [concepto, setConcepto] = useState(factura?.concepto ?? '')
   const [importe, setImporte] = useState(factura?.importe ?? '')
@@ -18,15 +20,18 @@ export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
   const [notas, setNotas] = useState(factura?.notas ?? '')
   const [archivo, setArchivo] = useState(null)
   const [guardando, setGuardando] = useState(false)
+  const [duplicado, setDuplicado] = useState(null) // respuesta 409 del servidor
+  const [motivo, setMotivo] = useState('')
 
   const esEdicion = Boolean(factura)
-  const puedeGuardar = Boolean(fecha && numeroFactura.trim() && concepto.trim() && Number(importe) > 0)
+  const puedeGuardar = Boolean(fecha && mesReporte && numeroFactura.trim() && concepto.trim() && Number(importe) > 0)
 
   const handleGuardar = async () => {
     setGuardando(true)
     try {
       const fd = new FormData()
       fd.append('fecha', fecha)
+      fd.append('mes_reporte', mesReporte)
       fd.append('numero_factura', numeroFactura)
       fd.append('concepto', concepto)
       fd.append('importe', importe)
@@ -34,6 +39,7 @@ export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
       fd.append('referencia_descripcion', referenciaDescripcion)
       fd.append('notas', notas)
       if (archivo) fd.append('archivo', archivo)
+      if (duplicado && motivo.trim()) fd.append('motivo_no_duplicado', motivo.trim())
 
       if (esEdicion) {
         await updateFactura(factura.id, fd)
@@ -44,6 +50,11 @@ export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
       }
       onGuardada?.()
     } catch (err) {
+      if (err?.response?.status === 409) {
+        setDuplicado(err.response.data)
+        showToast(err.response.data.detail, 'alerta')
+        return
+      }
       const mensaje = Object.values(err?.response?.data ?? {})[0] || 'No se pudo guardar la factura.'
       showToast(Array.isArray(mensaje) ? mensaje[0] : mensaje, 'error')
     } finally {
@@ -60,7 +71,31 @@ export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
           <label htmlFor="fecha" className="mb-1 block text-sm font-medium text-text-secondary">
             Fecha *
           </label>
-          <input id="fecha" type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} className={inputClass} />
+          <input
+            id="fecha"
+            type="date"
+            value={fecha}
+            onChange={(e) => {
+              // El mes del reporte sigue a la fecha mientras no se haya elegido a mano otro distinto.
+              const mesAnterior = fecha.slice(0, 7)
+              if (!mesReporte || mesReporte === mesAnterior) setMesReporte(e.target.value.slice(0, 7))
+              setFecha(e.target.value)
+            }}
+            className={inputClass}
+          />
+          <p className="mt-1 text-xs text-text-secondary">Fecha real de la compra o de la factura.</p>
+        </div>
+
+        <div>
+          <label htmlFor="mes_reporte" className="mb-1 block text-sm font-medium text-text-secondary">
+            Mes en que se reporta *
+          </label>
+          <input id="mes_reporte" type="month" value={mesReporte} onChange={(e) => setMesReporte(e.target.value)} className={inputClass} />
+          <p className="mt-1 text-xs text-text-secondary">
+            {mesReporte && fecha && mesReporte !== fecha.slice(0, 7)
+              ? `Se contará en ${formatMesLabel(mesReporte)} aunque la compra sea de ${formatMesLabel(fecha.slice(0, 7))}.`
+              : 'Normalmente es el mes de la fecha. Cámbialo si la factura se compró en un mes y se sube en otro.'}
+          </p>
         </div>
 
         <div>
@@ -160,6 +195,23 @@ export default function FormularioFactura({ factura, onCancelar, onGuardada }) {
           <textarea id="notas" rows={3} value={notas} onChange={(e) => setNotas(e.target.value)} className={inputClass} />
         </div>
       </div>
+
+      {duplicado && (
+        <div className="mt-5 flex flex-col gap-3 rounded-xl border border-error/60 p-3">
+          <p className="font-bold text-text">⚠️ {duplicado.detail}</p>
+          {duplicado.candidatas.map((c) => <FacturaParecida key={c.id} factura={c} />)}
+          {duplicado.nivel === 'bloqueo' ? (
+            <p className="text-sm text-text-secondary">No se puede guardar dos veces. Si ya está, cancela.</p>
+          ) : (
+            <div>
+              <label htmlFor="motivo" className="mb-1 block text-sm font-medium text-text-secondary">
+                Si es otra factura, escribe por qué y vuelve a guardar
+              </label>
+              <input id="motivo" type="text" maxLength={300} value={motivo} onChange={(e) => setMotivo(e.target.value)} className={inputClass} placeholder="Ej. Segunda carga del mismo día" />
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mt-5 flex gap-3">
         <button

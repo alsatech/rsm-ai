@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 
 import { useAuth } from '../../hooks/useAuth'
 import DashboardFacturacion from './components/DashboardFacturacion'
+import Duplicados from './components/Duplicados'
 import ImportarFacturas from './components/ImportarFacturas'
 import ListaFacturas from './components/ListaFacturas'
 
@@ -14,6 +15,7 @@ export default function Facturacion() {
   const TABS = [
     { value: 'dashboard', label: 'Dashboard' },
     { value: 'facturas', label: 'Facturas' },
+    { value: 'duplicados', label: 'Duplicados' },
     ...(esSuperadmin ? [{ value: 'importar', label: 'Importar desde módulos' }] : []),
   ]
 
@@ -54,6 +56,7 @@ export default function Facturacion() {
       <div className="px-4 py-5">
         {tab === 'dashboard' && <DashboardFacturacion />}
         {tab === 'facturas' && <ListaFacturas />}
+        {tab === 'duplicados' && <Duplicados />}
         {tab === 'importar' && esSuperadmin && <ImportarFacturas />}
       </div>
     </div>

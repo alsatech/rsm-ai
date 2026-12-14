@@ -2,7 +2,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "cercoCasa",
     tipo: "Polygon",
-    color: "#FFA500",
+    color: "#ffffff",
     coordenadas: [
       [29.47637459668127, -101.4986661581103],
       [29.47617367524446, -101.4993122168551],
@@ -44,7 +44,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "pares-nones",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#ef4444",
     coordenadas: [
       [29.46958510138737, -101.5088579614152],
       [29.47454480894721, -101.5129474453064],
@@ -55,7 +55,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "2-6",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#3b82f6",
     coordenadas: [
       [29.56918139944451, -101.5619555164158],
       [29.55330746613551, -101.5475311092536],
@@ -67,7 +67,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "12-34",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#facc15",
     coordenadas: [
       [29.5253338380594, -101.6134534638002],
       [29.52773412671702, -101.6052425131733],
@@ -80,7 +80,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "34-56",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#d946ef",
     coordenadas: [
       [29.49774044805413, -101.5902104058181],
       [29.50216291477799, -101.5780330499156],
@@ -91,7 +91,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "1a-7a",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#22d3ee",
     coordenadas: [
       [29.55408162972856, -101.6083385076953],
       [29.53536771636085, -101.5928794722409],
@@ -105,7 +105,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "57-6",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#a3e635",
     coordenadas: [
       [29.48058509020496, -101.5757515372765],
       [29.48514483149872, -101.5605978718121],
@@ -116,7 +116,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "toros",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#8b5cf6",
     coordenadas: [
       [29.49848166669609, -101.4747520752808],
       [29.49263447643916, -101.4939364267158],
@@ -127,7 +127,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "trampaRosita",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#ec4899",
     coordenadas: [
       [29.47072914481551, -101.5097729142187],
       [29.47597413966179, -101.4988900677023],
@@ -145,7 +145,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "RositaNorte",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#14b8a6",
     coordenadas: [
       [29.47544377445555, -101.5137012564136],
       [29.47732850302781, -101.5104975705708],
@@ -155,7 +155,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "linderoCepeda",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#92400e",
     coordenadas: [
       [29.57646775469468, -101.5397838573425],
       [29.55289962259804, -101.5198924240391],
@@ -168,7 +168,7 @@ export const CERCAS_RANCHO = [
   {
     nombre: "trampaPistaSur",
     tipo: "LineString",
-    color: "#FFA500",
+    color: "#1e3a8a",
     coordenadas: [
       [29.47499139016628, -101.4980474528878],
       [29.47319538546271, -101.4972453441452]

@@ -153,6 +153,9 @@ class Producto(models.Model):
     clase_abc = models.CharField(max_length=1, choices=ClaseABC.choices, null=True, blank=True)
     score_abc = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
     clasificado_en = models.DateTimeField(null=True, blank=True)
+    # Solo para productos del Taller: vehículos a los que sirve la pieza/refacción/herramienta. Vacío =
+    # universal (sirve para cualquiera). Fuera del Taller siempre va vacío (ver ProductoSerializer).
+    vehiculos = models.ManyToManyField('flota.Vehiculo', blank=True, related_name='piezas_taller')
     notas = models.TextField(blank=True)
     activo = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

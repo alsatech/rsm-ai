@@ -379,3 +379,17 @@ Se corrigió en `backend/apps/inventario/views.py` (`DarEntradaRecepcionView`): 
 **Descripción:** Alfredo pidió una categoría nueva para la comida del personal de la reserva (se guarda en Alacena), distinta de "Alimentos y Costalera" que ya existía para alimento de ganado. Migración `0021_precarga_categoria_alimento_personal` (mismo patrón que `0017_precarga_categoria_talabarteria`) agrega `CategoriaInventario` "Alimento de Personal" (🍞, `#eab308`). La categoría no está ligada por código a ninguna ubicación — igual que el resto del catálogo, `Producto.categoria` y `Producto.ubicacion` son independientes — así que queda disponible para usarse con cualquier ubicación; el criterio de "se usa en Alacena" es solo de cómo la va a operar Yajaira al dar de alta productos, no una restricción del sistema.
 
 **Notas:** Sin tests nuevos (es precarga de catálogo, mismo patrón ya cubierto por la migración de Talabartería). Suite completa de `apps.inventario` corrida tras aplicar la migración: sin regresiones.
+
+### 🟡 Push #25 (sin commit todavía)
+**Módulo:** Módulo 9 — Personal / Recursos Humanos
+**Fecha:** 2026-12-11
+
+**Descripción:** Nuevo app `apps.personal` (UI: "Recursos Humanos", ruta `/personal`), acceso solo `administrador` y `superadmin` (Minerva es la usuaria principal). Incluye: expediente completo del trabajador (laboral, identificación, domicilio, bancarios, salud/tallas, perfil), familiares/contactos de emergencia/beneficiarios, documentos con archivo y vencimiento, incidencias (vacaciones, permisos, faltas, retardos, incapacidades, actas, reconocimientos), saldo de vacaciones según LFT 2023, capacitaciones con vigencia, equipo/uniforme entregado, baja/reactivación, préstamos con abonos/descuentos quincenales y saldo automático, resumen con alertas (cumpleaños, aniversarios, documentos y capacitaciones por vencer, expedientes incompletos) y exportación de plantilla a Excel.
+
+**Seguridad:** los archivos de RH (INE, contratos, etc.) se guardan con nombre aleatorio y solo se sirven por endpoint autenticado (`.../archivo/`), nunca por `/media/`.
+
+**Importación:** `python manage.py importar_trabajadores "<ruta.xlsx>" [--dry-run]` — idempotente (por CURP o nombre), no crea ni toca usuarios. Se importaron los 7 trabajadores del concentrado del 02-12-2026 (puesto/área y sueldo no venían en el Excel; la columna "Reglas de los créditos" estaba vacía).
+
+**Notas:** 11 tests en `apps.personal`. Migración `personal.0001_initial`. `npm run build` sin errores. Sin Celery: las alertas se calculan en vivo al abrir el Resumen. No probado en navegador real.
+
+**Ampliación (2026-12-11):** (1) Vacaciones con flujo propio: solicitud → aprobar/rechazar/cancelar, validación de saldo LFT y empalmes, calendario de quién está fuera y saldos por empleado; al aprobar se genera la incidencia que descuenta el saldo. (2) Raya semanal: se crea por semana con todos los empleados activos (sueldo semanal + descuento de préstamo), se ajusta extras/bonos/deducciones, "pagada" aplica los descuentos como abonos a préstamos (reabrir los revierte), exporta a Excel. Renombrados `sueldo_quincenal`→`sueldo_semanal` y `descuento_quincenal`→`descuento_semanal` (migración 0002; los pagos son semanales). Migraciones 0002 y 0003. 16 tests en `apps.personal`.

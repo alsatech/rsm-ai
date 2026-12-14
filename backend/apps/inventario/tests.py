@@ -1801,3 +1801,35 @@ class ListaComprasExcluidosAPITest(APITestCase):
     def test_excluidos_invalidos(self):
         resp = self.client.get('/api/v1/inventario/lista-compras/', {'excluidos': 'abc'})
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class ProductoVehiculosTallerTest(APITestCase):
+    """Los vehículos solo se ligan a productos del Taller (varios por producto; vacío = universal)."""
+
+    def setUp(self):
+        from apps.flota.models import Vehiculo
+        self.user = User.objects.create_user(username='yaj_veh', password='x', rol='superadmin')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {RefreshToken.for_user(self.user).access_token}')
+        self.cat = CategoriaInventario.objects.create(nombre='Refacciones veh test')
+        self.taller = Ubicacion.objects.get_or_create(nombre='taller')[0]
+        self.hangar = Ubicacion.objects.get_or_create(nombre='hangar')[0]
+        mk = lambda n: Vehiculo.objects.create(nombre=n, tipo='camioneta', marca='x', modelo='y', color='z', kilometraje_actual=1)  # noqa: E731
+        self.v1, self.v2 = mk('V1'), mk('V2')
+
+    def _payload(self, ubicacion, codigo, **extra):
+        return {'codigo': codigo, 'descripcion': 'Filtro', 'categoria': self.cat.id, 'ubicacion': ubicacion.id, **extra}
+
+    def test_taller_acepta_varios_vehiculos_y_ninguno(self):
+        r = self.client.post('/api/v1/inventario/productos/', self._payload(self.taller, 'TAL-001', vehiculos=[self.v1.id, self.v2.id]), format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual({v['nombre'] for v in r.data['vehiculos_detalle']}, {'V1', 'V2'})
+        r2 = self.client.post('/api/v1/inventario/productos/', self._payload(self.taller, 'TAL-002'), format='json')
+        self.assertEqual(r2.status_code, 201)
+        self.assertEqual(r2.data['vehiculos'], [])
+        r3 = self.client.patch(f'/api/v1/inventario/productos/{r.data["id"]}/', {'vehiculos': [self.v1.id]}, format='json')
+        self.assertEqual(r3.data['vehiculos'], [self.v1.id])
+
+    def test_otra_ubicacion_rechaza_vehiculos(self):
+        r = self.client.post('/api/v1/inventario/productos/', self._payload(self.hangar, 'HNG-001', vehiculos=[self.v1.id]), format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('vehiculos', r.data)

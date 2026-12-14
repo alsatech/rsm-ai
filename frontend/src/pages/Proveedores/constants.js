@@ -15,5 +15,5 @@ export const TABS_TIPO_PROVEEDOR = [
 
 export const ESPECIALIDADES_SUGERIDAS = [
   'Albañilería', 'Electricidad', 'Plomería', 'Herrería', 'Carpintería', 'Pintura',
-  'Alimento para ganado', 'Material de construcción', 'Refacciones', 'Transporte',
+  'Alimento para ganado', 'Material de construcción', 'Refacciones', 'Transporte', 'Taller mecánico', 'Mecánico',
 ]

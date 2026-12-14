@@ -1,6 +1,7 @@
 from io import BytesIO
 
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from rest_framework import generics, status
@@ -8,9 +9,21 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.flota.models import MovimientoVehiculo
 from apps.inventario.models import Compra
 from apps.proyectos.models import CompraProyecto
 
+from .duplicados import (
+    PosibleDuplicado,
+    buscar_candidatas,
+    calcular_hash,
+    descartar,
+    pares_sin_resolver,
+    referencias_ocupadas,
+    resumen,
+    unificar,
+    vincular,
+)
 from .excel import generar_excel_relacion
 from .models import Factura, RelacionMensual
 from .permissions import EsSuperadmin, PuedeVerFacturacion, PuedeVerResumen
@@ -19,10 +32,12 @@ from .serializers import (
     GenerarRelacionSerializer,
     ImportarFacturasSerializer,
     RelacionMensualSerializer,
+    ResolverDuplicadoSerializer,
+    VincularSerializer,
 )
-from .services import archivo_nombre, crear_factura_desde_compra
+from .services import archivo_nombre, crear_factura_desde_compra, crear_factura_desde_mantenimiento
 
-MODULOS_IMPORTABLES = ('inventario', 'proyectos')
+MODULOS_IMPORTABLES = ('inventario', 'proyectos', 'flota')
 
 
 class FacturaListCreateView(generics.ListCreateAPIView):
@@ -95,6 +110,14 @@ class GenerarRelacionView(APIView):
                 {'detail': f'No hay facturas registradas para {mes}.'}, status=status.HTTP_400_BAD_REQUEST,
             )
 
+        pendientes = pares_sin_resolver(mes)
+        if pendientes and str(request.data.get('confirmar', '')).lower() != 'true':
+            return Response(
+                {'detail': f'Hay {len(pendientes)} posible(s) duplicado(s) sin revisar en {mes}. '
+                           'Revísalos en Facturación → Duplicados.', 'duplicados': len(pendientes)},
+                status=status.HTTP_409_CONFLICT,
+            )
+
         wb, total = generar_excel_relacion(facturas)
         buffer = BytesIO()
         wb.save(buffer)
@@ -117,11 +140,68 @@ class RelacionMensualListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated, PuedeVerFacturacion]
 
 
+def _fuentes(modulo, ids=None):
+    """Compras/mantenimientos con comprobante, en una forma común: (objeto, datos, archivo)."""
+    if modulo == 'inventario':
+        qs = Compra.objects.select_related('comprado_por').order_by('-fecha_compra')
+    elif modulo == 'flota':
+        qs = (MovimientoVehiculo.objects.filter(costo__gt=0).exclude(factura='')
+              .select_related('vehiculo', 'proveedor').order_by('-fecha', '-created_at'))
+    else:
+        qs = (CompraProyecto.objects.select_related('proyecto', 'contratista_proveedor')
+              .prefetch_related('fotos').order_by('-fecha_compra', '-created_at'))
+    if ids is not None:
+        qs = qs.filter(id__in=ids)
+
+    for o in qs:
+        if modulo == 'inventario':
+            archivo = o.foto_factura
+            datos = {'fecha': o.fecha_compra, 'concepto': o.proveedor or f'Compra de inventario #{o.id}',
+                     'importe': o.monto_total, 'referencia_descripcion': f'Compra de inventario #{o.id}'}
+        elif modulo == 'flota':
+            if not o.factura:
+                continue
+            archivo = o.factura
+            datos = {'fecha': o.fecha, 'concepto': o.proveedor.nombre if o.proveedor_id else o.concepto,
+                     'importe': o.costo, 'referencia_descripcion': f'Mantenimiento {o.vehiculo.nombre} — {o.concepto}'}
+        else:
+            foto = o.fotos.first()
+            if not foto:
+                continue
+            archivo = foto.foto
+            proveedor = o.contratista_proveedor.nombre if o.contratista_proveedor_id else o.proveedor_nombre
+            datos = {'fecha': o.fecha_compra or timezone.localdate(), 'concepto': proveedor or o.descripcion[:300],
+                     'importe': o.monto_total, 'referencia_descripcion': f'{o.folio_compra} — proyecto {o.proyecto.folio}'}
+        yield o, datos, archivo
+
+
+def _parecidas(datos, archivo):
+    return buscar_candidatas(
+        archivo_hash=calcular_hash(archivo), concepto=datos['concepto'], importe=datos['importe'], fecha=datos['fecha'],
+    )
+
+
+def _crear_desde_proyecto(compra, datos, archivo, usuario):
+    factura = Factura(
+        numero_factura=compra.folio_compra,
+        fecha=datos['fecha'],
+        concepto=datos['concepto'],
+        importe=datos['importe'],
+        modulo_origen=Factura.ModuloOrigen.PROYECTOS,
+        referencia_id=compra.id,
+        referencia_descripcion=datos['referencia_descripcion'],
+        notas=compra.notas,
+        registrado_por=usuario,
+    )
+    if archivo:
+        factura.archivo.save(archivo_nombre(archivo), ContentFile(archivo.read()), save=False)
+    factura.save()
+    return factura
+
+
 class ImportarFacturasView(APIView):
-    """Vista 4 del frontend: Minerva jala manualmente las compras con factura adjunta que Erik
-    ya subió en Inventarios/Proyectos. Las compras de Inventario que ya vinieron solas al
-    enviar una Relación de Compras (ver EnviarRelacionComprasView) aparecen con
-    ya_importada=True, así que esta vista sirve sobre todo para las que quedaron sueltas."""
+    """Minerva jala las compras/mantenimientos con comprobante de otros módulos. Antes de importar se
+    comparan contra lo ya registrado: si es la misma se vincula en vez de duplicarla."""
 
     permission_classes = [IsAuthenticated, EsSuperadmin]
 
@@ -129,91 +209,79 @@ class ImportarFacturasView(APIView):
         modulo = request.query_params.get('modulo')
         if modulo not in MODULOS_IMPORTABLES:
             return Response(
-                {'detail': 'Módulo inválido. Usa "inventario" o "proyectos".'}, status=status.HTTP_400_BAD_REQUEST,
+                {'detail': 'Módulo inválido. Usa "inventario", "proyectos" o "flota".'}, status=status.HTTP_400_BAD_REQUEST,
             )
-
-        ya_importadas = set(
-            Factura.objects.filter(modulo_origen=modulo).values_list('referencia_id', flat=True)
-        )
-
-        if modulo == 'inventario':
-            compras = Compra.objects.select_related('comprado_por').order_by('-fecha_compra')
-            data = [
-                {
-                    'id': c.id,
-                    'fecha': c.fecha_compra,
-                    'concepto': c.proveedor or f'Compra de inventario #{c.id}',
-                    'importe': c.monto_total,
-                    'archivo_url': request.build_absolute_uri(c.foto_factura.url) if c.foto_factura else None,
-                    'ya_importada': c.id in ya_importadas,
-                }
-                for c in compras
-            ]
-        else:
-            compras = (
-                CompraProyecto.objects.select_related('proyecto', 'contratista_proveedor')
-                .prefetch_related('fotos')
-                .order_by('-fecha_compra', '-created_at')
-            )
-            data = []
-            for c in compras:
-                foto = c.fotos.first()
-                if not foto:
-                    continue
-                proveedor = c.contratista_proveedor.nombre if c.contratista_proveedor_id else c.proveedor_nombre
-                data.append({
-                    'id': c.id,
-                    'fecha': c.fecha_compra,
-                    'concepto': proveedor or c.descripcion[:300],
-                    'importe': c.monto_total,
-                    'archivo_url': request.build_absolute_uri(foto.foto.url),
-                    'ya_importada': c.id in ya_importadas,
-                    'referencia_descripcion': f'{c.folio_compra} — proyecto {c.proyecto.folio}',
-                })
-
+        ocupadas = referencias_ocupadas(modulo)
+        data = []
+        for o, datos, archivo in _fuentes(modulo):
+            ya_importada = o.id in ocupadas
+            data.append({
+                'id': o.id, **datos, 'ya_importada': ya_importada,
+                'archivo_url': request.build_absolute_uri(archivo.url) if archivo else None,
+                'posibles_duplicados': [] if ya_importada else [resumen(*c) for c in _parecidas(datos, archivo)],
+            })
         return Response(data)
 
+    @transaction.atomic
     def post(self, request):
         serializer = ImportarFacturasSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         modulo = serializer.validated_data['modulo']
-        ids = serializer.validated_data['ids']
-
-        ya_importadas = set(
-            Factura.objects.filter(modulo_origen=modulo, referencia_id__in=ids).values_list('referencia_id', flat=True)
-        )
-        ids_nuevas = [i for i in ids if i not in ya_importadas]
+        motivos = serializer.validated_data['motivos']
+        ocupadas = referencias_ocupadas(modulo)
+        ids_nuevas = [i for i in serializer.validated_data['ids'] if i not in ocupadas]
 
         creadas = []
-        if modulo == 'inventario':
-            for compra in Compra.objects.filter(id__in=ids_nuevas):
-                factura, _creada = crear_factura_desde_compra(compra, request.user)
-                creadas.append(factura)
-        else:
-            compras = (
-                CompraProyecto.objects.filter(id__in=ids_nuevas)
-                .select_related('proyecto', 'contratista_proveedor')
-                .prefetch_related('fotos')
-            )
-            for compra in compras:
-                foto = compra.fotos.first()
-                proveedor = compra.contratista_proveedor.nombre if compra.contratista_proveedor_id else compra.proveedor_nombre
-                factura = Factura(
-                    numero_factura=compra.folio_compra,
-                    fecha=compra.fecha_compra or timezone.localdate(),
-                    concepto=proveedor or compra.descripcion[:300],
-                    importe=compra.monto_total,
-                    modulo_origen=Factura.ModuloOrigen.PROYECTOS,
-                    referencia_id=compra.id,
-                    referencia_descripcion=f'{compra.folio_compra} — proyecto {compra.proyecto.folio}',
-                    notas=compra.notas,
-                    registrado_por=request.user,
-                )
-                if foto:
-                    factura.archivo.save(archivo_nombre(foto.foto), ContentFile(foto.foto.read()), save=False)
-                factura.save()
-                creadas.append(factura)
+        for o, datos, archivo in _fuentes(modulo, ids_nuevas):
+            parecidas = _parecidas(datos, archivo)
+            motivo = motivos.get(str(o.id), '').strip()
+            if parecidas and (not motivo or any(nivel == 'bloqueo' for _, nivel, _ in parecidas)):
+                raise PosibleDuplicado(parecidas, detail=f'"{datos["concepto"]}" parece estar ya registrada.')
+            if modulo == 'inventario':
+                factura, _ = crear_factura_desde_compra(o, request.user)
+            elif modulo == 'flota':
+                factura, _ = crear_factura_desde_mantenimiento(o, request.user)
+            else:
+                factura = _crear_desde_proyecto(o, datos, archivo, request.user)
+            for otra, _, _ in parecidas:
+                descartar(factura, otra, motivo, request.user)
+            creadas.append(factura)
 
         return Response(
             FacturaSerializer(creadas, many=True, context={'request': request}).data, status=status.HTTP_201_CREATED,
         )
+
+
+class VincularFacturaView(APIView):
+    """"Es la misma": liga la compra de otro módulo a la factura que ya existe."""
+
+    permission_classes = [IsAuthenticated, EsSuperadmin]
+
+    def post(self, request):
+        serializer = VincularSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+        if d['referencia_id'] in referencias_ocupadas(d['modulo']):
+            return Response({'detail': 'Ese registro ya está ligado a una factura.'}, status=status.HTTP_400_BAD_REQUEST)
+        fuente = next(_fuentes(d['modulo'], [d['referencia_id']]), None)
+        if not fuente:
+            return Response({'detail': 'No se encontró el registro a vincular.'}, status=status.HTTP_404_NOT_FOUND)
+        vincular(d['factura'], d['modulo'], d['referencia_id'], fuente[1]['referencia_descripcion'], request.user)
+        return Response({'detail': 'Vinculada.'}, status=status.HTTP_201_CREATED)
+
+
+class DuplicadosView(APIView):
+    permission_classes = [IsAuthenticated, PuedeVerFacturacion]
+
+    def get(self, request):
+        return Response(pares_sin_resolver(request.query_params.get('mes')))
+
+    def post(self, request):
+        serializer = ResolverDuplicadoSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+        if d['accion'] == 'unificar':
+            unificar(d['conservar'], d['otra'], request.user)
+        else:
+            descartar(d['conservar'], d['otra'], d['motivo'], request.user)
+        return Response({'detail': 'Listo.'})

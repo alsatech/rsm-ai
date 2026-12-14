@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { getVehiculos } from '../../../api/flota'
 import { ajustarStockProducto, getSiguienteCodigoProducto } from '../../../api/inventario'
 import { useToast } from '../../../hooks/useToast'
 import { CRITICIDAD_LABELS, UBICACION_LABELS, UNIDAD_LABELS } from '../constants'
@@ -20,6 +21,7 @@ function estadoInicial(producto, categorias, ubicaciones, ubicacionPreferida) {
       costo_unitario: producto.costo_unitario ?? '',
       criticidad: producto.criticidad,
       notas: producto.notas ?? '',
+      vehiculos: producto.vehiculos ?? [],
     }
   }
   return {
@@ -32,6 +34,7 @@ function estadoInicial(producto, categorias, ubicaciones, ubicacionPreferida) {
     costo_unitario: '',
     criticidad: 'media',
     notas: '',
+    vehiculos: [],
   }
 }
 
@@ -50,6 +53,21 @@ export default function FormularioProducto({
   const [motivoAjuste, setMotivoAjuste] = useState('')
   const [ajustando, setAjustando] = useState(false)
   const [stockActual, setStockActual] = useState(producto?.stock_actual ?? 0)
+  const [vehiculosDisponibles, setVehiculosDisponibles] = useState([])
+
+  // Los vehículos solo aplican a productos del Taller (pieza, refacción o herramienta); vacío = sirve para todos.
+  const esTaller = ubicaciones.find((u) => String(u.id) === String(form.ubicacion))?.nombre === 'taller'
+  useEffect(() => {
+    if (!esTaller || vehiculosDisponibles.length > 0) return
+    getVehiculos()
+      .then(({ data }) => setVehiculosDisponibles(data.filter((v) => v.estado !== 'de_baja' || form.vehiculos.includes(v.id))))
+      .catch(() => showToast('No se pudo cargar la lista de vehículos.', 'alerta'))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [esTaller])
+  const toggleVehiculo = (id) => setForm((prev) => ({
+    ...prev,
+    vehiculos: prev.vehiculos.includes(id) ? prev.vehiculos.filter((v) => v !== id) : [...prev.vehiculos, id],
+  }))
 
   // Cada ubicación tiene su propia serie (AL-001, HNG-001…): al elegir o cambiar la ubicación
   // el código anterior se descarta y se pide el siguiente de la nueva serie. `vigente` ignora la
@@ -81,7 +99,7 @@ export default function FormularioProducto({
 
   const handleSubmit = (e) => {
     e.preventDefault()
-    onGuardar({ ...form, stock_minimo: form.stock_minimo || 0, costo_unitario: form.costo_unitario || 0 })
+    onGuardar({ ...form, vehiculos: esTaller ? form.vehiculos : [], stock_minimo: form.stock_minimo || 0, costo_unitario: form.costo_unitario || 0 })
   }
 
   const handleAjustarStock = async (e) => {
@@ -230,6 +248,24 @@ export default function FormularioProducto({
               </select>
             </div>
           </div>
+
+          {esTaller && (
+            <div>
+              <label className={labelClass}>Vehículos a los que sirve</label>
+              <div className="max-h-40 overflow-y-auto rounded-lg border border-border bg-bg p-2">
+                {vehiculosDisponibles.length === 0 && <p className="p-2 text-sm text-text-secondary">Cargando vehículos…</p>}
+                {vehiculosDisponibles.map((v) => (
+                  <label key={v.id} className="flex min-h-[44px] cursor-pointer items-center gap-3 rounded-lg px-2 text-base text-text hover:bg-card">
+                    <input type="checkbox" checked={form.vehiculos.includes(v.id)} onChange={() => toggleVehiculo(v.id)} className="h-5 w-5 accent-[#4ade80]" />
+                    {v.nombre}{v.equipo && <span className="text-xs text-text-secondary"> · {v.equipo}</span>}
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-text-secondary">
+                {form.vehiculos.length === 0 ? 'Sin vehículo: sirve para todos (herramienta o pieza universal).' : `Ligado a ${form.vehiculos.length} vehículo(s).`}
+              </p>
+            </div>
+          )}
 
           <div>
             <label className={labelClass} htmlFor="notas">Notas</label>

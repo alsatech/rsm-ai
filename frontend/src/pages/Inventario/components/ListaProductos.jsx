@@ -405,7 +405,7 @@ export default function ListaProductos({ ubicacionInicial, grupoInicial, recarga
                     </p>
                     <p className="truncate font-semibold text-text">{producto.descripcion}</p>
                     <p className="text-xs text-text-secondary">
-                      {producto.categoria_detalle?.icono} {producto.categoria_detalle?.nombre} · {UBICACION_LABELS[producto.ubicacion_detalle?.nombre]}
+                      {producto.categoria_detalle?.icono} {producto.categoria_detalle?.nombre} · {UBICACION_LABELS[producto.ubicacion_detalle?.nombre]}{producto.ubicacion_detalle?.nombre === 'taller' && ` · 🚚 ${producto.vehiculos_detalle?.length ? producto.vehiculos_detalle.map((v) => v.nombre).join(', ') : 'Todos los vehículos'}`}
                     </p>
                     {producto.grupo_detalle && (
                       <button

@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.inventario.models import Producto, Ubicacion
 from apps.proyectos.models import Proyecto
 
 from .models import AlertaFlota, AudioChecklist, CambioAceite, ChecklistVehiculo, FotoChecklist, FotoMantenimiento, MantenimientoTraila, MovimientoVehiculo, Vehiculo
@@ -28,7 +29,9 @@ from .serializers import (
     FotoChecklistSerializer,
     MANTENIMIENTO_MAX_FOTOS,
     MantenimientoTrailaSerializer,
+    MovimientoCostoSerializer,
     MovimientoVehiculoSerializer,
+    PiezaTallerSerializer,
     ResolverAlertaSerializer,
     SalidaRelacionadaSerializer,
     ValidarChecklistSerializer,
@@ -334,7 +337,7 @@ class MovimientoVehiculoListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated()]
 
     def get_queryset(self):
-        qs = MovimientoVehiculo.objects.select_related('vehiculo', 'registrado_por')
+        qs = MovimientoVehiculo.objects.select_related('vehiculo', 'registrado_por').prefetch_related('piezas_usadas__producto')
         vehiculo = self.request.query_params.get('vehiculo')
         if vehiculo:
             qs = qs.filter(vehiculo_id=vehiculo)
@@ -342,6 +345,38 @@ class MovimientoVehiculoListCreateView(generics.ListCreateAPIView):
 
     def perform_create(self, serializer):
         serializer.save(registrado_por=self.request.user)
+
+
+class MovimientoVehiculoCostoView(generics.RetrieveUpdateAPIView):
+    """GET/PATCH /movimientos/{id}/ — captura o corrige costo, proveedor y factura de un mantenimiento."""
+    queryset = MovimientoVehiculo.objects.all()
+    serializer_class = MovimientoCostoSerializer
+    http_method_names = ['get', 'patch', 'head', 'options']
+
+    def get_permissions(self):
+        if self.request.method == 'PATCH':
+            return [IsAuthenticated(), PuedeRegistrarCambioAceite()]
+        return [IsAuthenticated()]
+
+
+class PiezasTallerView(generics.ListAPIView):
+    """GET /piezas-taller/?q=&vehiculo= — piezas de la ubicación Taller de Inventario con stock disponible.
+
+    Con `vehiculo`: las ligadas a ese vehículo más las universales (sin ningún vehículo ligado)."""
+    serializer_class = PiezaTallerSerializer
+    permission_classes = [IsAuthenticated, PuedeRegistrarCambioAceite]
+
+    def get_queryset(self):
+        qs = Producto.objects.filter(
+            activo=True, ubicacion__nombre=Ubicacion.Nombre.TALLER, stock_actual__gt=0,
+        ).order_by('descripcion')
+        q = self.request.query_params.get('q')
+        if q:
+            qs = qs.filter(Q(descripcion__icontains=q) | Q(codigo__icontains=q))
+        vehiculo = self.request.query_params.get('vehiculo')
+        if vehiculo:
+            qs = qs.filter(Q(vehiculos=vehiculo) | Q(vehiculos__isnull=True)).distinct()
+        return qs
 
 
 class ResumenFlotaView(APIView):

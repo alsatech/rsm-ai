@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { getImportables, importarFacturas } from '../../../api/facturacion'
+import { getImportables, importarFacturas, vincularFactura } from '../../../api/facturacion'
 import { useToast } from '../../../hooks/useToast'
 import { formatFecha, formatMoneda } from '../constants'
+import FacturaParecida from './FacturaParecida'
 
 const MODULOS = [
   { value: 'inventario', label: '📦 Inventarios' },
   { value: 'proyectos', label: '🏗️ Proyectos' },
+  { value: 'flota', label: '🚚 Flota (mantenimiento externo)' },
 ]
 
 export default function ImportarFacturas() {
@@ -16,10 +18,12 @@ export default function ImportarFacturas() {
   const [seleccionados, setSeleccionados] = useState([])
   const [loading, setLoading] = useState(true)
   const [importando, setImportando] = useState(false)
+  const [motivos, setMotivos] = useState({})
 
   const cargar = useCallback(async () => {
     setLoading(true)
     setSeleccionados([])
+    setMotivos({})
     try {
       const { data } = await getImportables(modulo)
       setItems(data)
@@ -38,15 +42,30 @@ export default function ImportarFacturas() {
 
   const handleImportar = async () => {
     if (seleccionados.length === 0) return
+    const sinMotivo = items.find((i) => seleccionados.includes(i.id) && i.posibles_duplicados.length && !motivos[i.id]?.trim())
+    if (sinMotivo) {
+      showToast(`"${sinMotivo.concepto}" parece repetida: vincúlala o escribe por qué es otra.`, 'alerta')
+      return
+    }
     setImportando(true)
     try {
-      const { data } = await importarFacturas(modulo, seleccionados)
+      const { data } = await importarFacturas(modulo, seleccionados, motivos)
       showToast(`✅ ${data.length} factura${data.length !== 1 ? 's' : ''} importada${data.length !== 1 ? 's' : ''}`, 'exito')
       cargar()
-    } catch {
-      showToast('No se pudieron importar las facturas seleccionadas.', 'error')
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'No se pudieron importar las facturas seleccionadas.', 'error')
     } finally {
       setImportando(false)
+    }
+  }
+
+  const vincular = async (item, factura) => {
+    try {
+      await vincularFactura(factura.id, modulo, item.id)
+      showToast(`✅ Vinculada con ${factura.folio_interno}`, 'exito')
+      cargar()
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'No se pudo vincular.', 'error')
     }
   }
 
@@ -78,15 +97,15 @@ export default function ImportarFacturas() {
       {!loading && items.length > 0 && (
         <div className="flex flex-col gap-2">
           {items.map((item) => (
+            <div key={item.id} className="flex flex-col gap-2">
             <label
-              key={item.id}
               className={`flex items-center gap-3 rounded-2xl border p-4 transition ${
                 item.ya_importada ? 'border-border opacity-50' : 'border-border hover:border-accent'
               }`}
             >
               <input
                 type="checkbox"
-                disabled={item.ya_importada}
+                disabled={item.ya_importada || item.posibles_duplicados.some((d) => d.nivel === 'bloqueo')}
                 checked={seleccionados.includes(item.id)}
                 onChange={() => toggle(item.id)}
                 className="h-5 w-5 shrink-0 accent-accent"
@@ -96,6 +115,7 @@ export default function ImportarFacturas() {
                 <p className="text-xs text-text-secondary">
                   {formatFecha(item.fecha)} · {formatMoneda(item.importe)}
                 </p>
+                {item.referencia_descripcion && <p className="truncate text-xs text-text-secondary">{item.referencia_descripcion}</p>}
               </div>
               {item.archivo_url && (
                 <a
@@ -114,6 +134,21 @@ export default function ImportarFacturas() {
                 </span>
               )}
             </label>
+            {item.posibles_duplicados.length > 0 && (
+              <div className="ml-4 flex flex-col gap-2 border-l-2 border-error/60 pl-3">
+                <p className="text-sm font-semibold text-text">⚠️ Parece que ya está registrada</p>
+                {item.posibles_duplicados.map((d) => (
+                  <FacturaParecida key={d.id} factura={d}>
+                    <button type="button" onClick={() => vincular(item, d)} className="rounded-lg border border-accent px-3 py-2 text-xs font-bold text-highlight hover:bg-accent">Es la misma, vincular</button>
+                  </FacturaParecida>
+                ))}
+                {item.posibles_duplicados.every((d) => d.nivel !== 'bloqueo') && (
+                  <input type="text" maxLength={300} value={motivos[item.id] ?? ''} onChange={(e) => setMotivos((p) => ({ ...p, [item.id]: e.target.value }))}
+                    placeholder="¿Es otra factura? Escribe por qué y selecciónala" className="w-full rounded-lg border border-border bg-bg px-4 py-3 text-sm text-text outline-none focus:border-highlight" />
+                )}
+              </div>
+            )}
+            </div>
           ))}
         </div>
       )}

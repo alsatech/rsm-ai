@@ -1,6 +1,11 @@
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
+
+from apps.inventario.models import MovimientoInventario, Producto, Ubicacion
 
 from .models import (
     AdvertenciaChecklist,
@@ -12,6 +17,7 @@ from .models import (
     FotoMantenimiento,
     MantenimientoTraila,
     MovimientoVehiculo,
+    PiezaMantenimiento,
     Vehiculo,
 )
 
@@ -388,24 +394,154 @@ class CambioAceiteSerializer(serializers.ModelSerializer):
         read_only_fields = ('id', 'registrado_por', 'created_at')
 
 
+class PiezaEntradaSerializer(serializers.Serializer):
+    producto = serializers.PrimaryKeyRelatedField(queryset=Producto.objects.select_related('ubicacion'))
+    cantidad = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
+
+    def validate_producto(self, producto):
+        if not producto.activo or producto.ubicacion.nombre != Ubicacion.Nombre.TALLER:
+            raise serializers.ValidationError('Solo se pueden usar piezas activas del Taller.')
+        return producto
+
+
+class PiezaMantenimientoSerializer(serializers.ModelSerializer):
+    codigo = serializers.CharField(source='producto.codigo', read_only=True)
+    descripcion = serializers.CharField(source='producto.descripcion', read_only=True)
+    unidad = serializers.CharField(source='producto.get_unidad_medida_display', read_only=True)
+
+    class Meta:
+        model = PiezaMantenimiento
+        fields = ('id', 'producto', 'codigo', 'descripcion', 'unidad', 'cantidad')
+
+
 class MovimientoVehiculoSerializer(serializers.ModelSerializer):
+    """Registro de mantenimiento. Las piezas salen del Taller de Inventario: cada una descuenta stock
+    con una salida de Inventario ligada al vehículo."""
+
     registrado_por_detalle = UsuarioResumenSerializer(source='registrado_por', read_only=True)
+    piezas_usadas = PiezaMantenimientoSerializer(many=True, read_only=True)
+    piezas_items = PiezaEntradaSerializer(many=True, write_only=True, required=False)
+    proveedor_nombre = serializers.CharField(source='proveedor.nombre', read_only=True, default=None)
+    factura_url = serializers.SerializerMethodField()
 
     class Meta:
         model = MovimientoVehiculo
         fields = (
             'id', 'vehiculo', 'fecha', 'concepto', 'solicitado_por', 'motivo',
-            'requirio_compra', 'piezas', 'registrado_por', 'registrado_por_detalle', 'created_at',
+            'tipo_mantenimiento', 'costo', 'proveedor', 'proveedor_nombre', 'factura_url',
+            'uso_piezas', 'piezas', 'piezas_usadas', 'piezas_items',
+            'registrado_por', 'registrado_por_detalle', 'created_at',
         )
-        read_only_fields = ('id', 'registrado_por', 'created_at')
+        read_only_fields = ('id', 'piezas', 'registrado_por', 'created_at')
+
+    def get_factura_url(self, obj):
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.factura.url) if obj.factura and request else None
+
+    def validate_costo(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError('El costo debe ser mayor a cero.')
+        return value
 
     def validate(self, data):
-        if data.get('requirio_compra'):
-            if not data.get('piezas', '').strip():
-                raise serializers.ValidationError({'piezas': 'Indica qué piezas se compraron.'})
-        else:
-            data['piezas'] = ''
+        if data.get('tipo_mantenimiento') == MovimientoVehiculo.TipoMantenimiento.EXTERNO:
+            errores = {}
+            if not data.get('costo'):
+                errores['costo'] = 'Indica el costo del mantenimiento externo.'
+            if not data.get('proveedor'):
+                errores['proveedor'] = 'Elige el taller o mecánico (si no está, dalo de alta como proveedor).'
+            if errores:
+                raise serializers.ValidationError(errores)
+        else:  # interno: no lleva costo ni taller
+            data['costo'] = None
+            data['proveedor'] = None
+        items = data.pop('piezas_items', [])
+        vehiculo = data.get('vehiculo')
+        for it in items:
+            ligados = set(it['producto'].vehiculos.values_list('pk', flat=True))
+            if data.get('uso_piezas') and ligados and vehiculo.pk not in ligados:
+                raise serializers.ValidationError({
+                    'piezas_items': f'{it["producto"].codigo} — {it["producto"].descripcion} no está ligada a este vehículo.',
+                })
+        if not data.get('uso_piezas'):
+            data['_items'] = []
+            return data
+        if not items:
+            raise serializers.ValidationError({'piezas_items': 'Elige al menos una pieza del Taller.'})
+        # Un producto repetido se suma en una sola línea.
+        por_producto = {}
+        for it in items:
+            acum = por_producto.setdefault(it['producto'].pk, {'producto': it['producto'], 'cantidad': Decimal('0')})
+            acum['cantidad'] += it['cantidad']
+        data['_items'] = list(por_producto.values())
         return data
+
+    def create(self, validated_data):
+        items = validated_data.pop('_items')
+        usuario = validated_data['registrado_por']
+        with transaction.atomic():
+            movimiento = super().create(validated_data)
+            # Se bloquean los productos (en orden por id, para no cruzar bloqueos) y se revisa el stock
+            # ya con el bloqueo: dos registros simultáneos no pueden dejar el stock en negativo.
+            ids = sorted(i['producto'].pk for i in items)
+            productos = {p.pk: p for p in Producto.objects.select_for_update().filter(pk__in=ids).order_by('pk')}
+            for it in items:
+                producto = productos[it['producto'].pk]
+                if it['cantidad'] > producto.stock_actual:
+                    raise serializers.ValidationError({
+                        'piezas_items': f'No hay suficiente stock de {producto.codigo} — {producto.descripcion}. '
+                                        f'Disponible: {producto.stock_actual} {producto.get_unidad_medida_display()}.',
+                    })
+                anterior = producto.stock_actual
+                producto.stock_actual = anterior - it['cantidad']
+                producto.save(update_fields=['stock_actual', 'updated_at'])
+                salida = MovimientoInventario.objects.create(
+                    producto=producto, tipo=MovimientoInventario.Tipo.SALIDA, cantidad=it['cantidad'],
+                    stock_anterior=anterior, stock_resultante=producto.stock_actual, responsable=usuario,
+                    vehiculo=movimiento.vehiculo, vehiculo_codigo=movimiento.vehiculo.equipo or movimiento.vehiculo.nombre,
+                    uso_descripcion=f'Mantenimiento: {movimiento.concepto}', fecha_movimiento=movimiento.fecha,
+                )
+                PiezaMantenimiento.objects.create(
+                    movimiento=movimiento, producto=producto, cantidad=it['cantidad'], movimiento_inventario=salida,
+                )
+        return movimiento
+
+
+class MovimientoCostoSerializer(serializers.ModelSerializer):
+    """PATCH del costo, proveedor y factura de un mantenimiento ya registrado (la factura casi siempre
+    llega después). Es lo único que se puede cambiar de un registro."""
+
+    factura_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = MovimientoVehiculo
+        fields = ('id', 'costo', 'proveedor', 'factura', 'factura_url')
+        extra_kwargs = {'factura': {'write_only': True, 'required': False}}
+
+    def get_factura_url(self, obj):
+        request = self.context.get('request')
+        return request.build_absolute_uri(obj.factura.url) if obj.factura and request else None
+
+    def validate_costo(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError('El costo debe ser mayor a cero.')
+        return value
+
+    def validate(self, data):
+        if self.instance.tipo_mantenimiento != MovimientoVehiculo.TipoMantenimiento.EXTERNO:
+            raise serializers.ValidationError('Solo los mantenimientos externos llevan costo y factura.')
+        costo = data.get('costo', self.instance.costo)
+        if (data.get('factura') or self.instance.factura) and not costo:
+            raise serializers.ValidationError({'costo': 'Indica el costo para registrar la factura.'})
+        return data
+
+
+class PiezaTallerSerializer(serializers.ModelSerializer):
+    unidad = serializers.CharField(source='get_unidad_medida_display', read_only=True)
+
+    class Meta:
+        model = Producto
+        fields = ('id', 'codigo', 'descripcion', 'unidad', 'stock_actual')
 
 
 class FotoMantenimientoSerializer(serializers.ModelSerializer):

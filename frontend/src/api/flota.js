@@ -51,6 +51,9 @@ export const getCambiosAceite = (params) => api.get('/api/v1/flota/cambios-aceit
 export const crearCambioAceite = (data) => api.post('/api/v1/flota/cambios-aceite/', data)
 
 export const getMovimientosVehiculo = (params) => api.get('/api/v1/flota/movimientos/', { params })
+export const getPiezasTaller = (params) => api.get('/api/v1/flota/piezas-taller/', { params })
+export const actualizarCostoMovimiento = (id, formData) =>
+  api.patch(`/api/v1/flota/movimientos/${id}/`, formData, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const crearMovimientoVehiculo = (data) => api.post('/api/v1/flota/movimientos/', data)
 
 export const getIncidencias = (params) => api.get('/api/v1/flota/incidencias/', { params })

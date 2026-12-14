@@ -1,9 +1,15 @@
+import tempfile
+from datetime import date
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.users.models import User
 
+from .duplicados import factura_de
 from .excel import generar_excel_relacion
 from .models import Factura
 
@@ -35,6 +41,11 @@ class FacturacionAPITest(APITestCase):
             'modulo_origen': 'inventario',
         }
         data.update(overrides)
+        # Cada llamada es una factura distinta: folio propio y motivo para las que coinciden en importe y fecha.
+        self._n = getattr(self, '_n', 0) + 1
+        data.setdefault('motivo_no_duplicado', 'Factura distinta (prueba)')
+        if 'numero_factura' not in overrides:
+            data['numero_factura'] = f'FGTC-{3048 + self._n}'
         self._auth(self.administrador)
         return self.client.post('/api/v1/facturacion/facturas/', data, format='json')
 
@@ -126,3 +137,123 @@ class FacturacionAPITest(APITestCase):
 
         resp_lista = self.client.get('/api/v1/facturacion/relaciones/')
         self.assertEqual(len(resp_lista.data), 1)
+
+
+class MesReporteManualTest(APITestCase):
+    def setUp(self):
+        self.user = crear_usuario('minerva_mes', 'superadmin')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.user)}')
+        self.base = {'numero_factura': 'F-1', 'fecha': '2026-11-20', 'concepto': 'Refacciones', 'importe': '100'}
+
+    def test_por_defecto_sigue_a_la_fecha(self):
+        r = self.client.post('/api/v1/facturacion/facturas/', self.base, format='json')
+        self.assertEqual((r.data['mes_reporte'], r.data['mes_reporte_manual']), ('2026-11', False))
+        r2 = self.client.patch(f'/api/v1/facturacion/facturas/{r.data["id"]}/', {'fecha': '2026-10-05'}, format='json')
+        self.assertEqual(r2.data['mes_reporte'], '2026-10')
+
+    def test_mes_manual_se_conserva_aunque_cambie_la_fecha(self):
+        r = self.client.post('/api/v1/facturacion/facturas/', {**self.base, 'mes_reporte': '2026-12'}, format='json')
+        self.assertEqual((r.data['fecha'], r.data['mes_reporte'], r.data['mes_reporte_manual']), ('2026-11-20', '2026-12', True))
+        r2 = self.client.patch(f'/api/v1/facturacion/facturas/{r.data["id"]}/', {'fecha': '2026-11-25'}, format='json')
+        self.assertEqual(r2.data['mes_reporte'], '2026-12')
+        self.assertEqual(self.client.get('/api/v1/facturacion/facturas/?mes=2026-12').data[0]['id'], r.data['id'])
+        self.assertEqual(self.client.get('/api/v1/facturacion/facturas/?mes=2026-11').data, [])
+        # volver al mes de la fecha (o vacío) la devuelve al modo automático
+        r3 = self.client.patch(f'/api/v1/facturacion/facturas/{r.data["id"]}/', {'mes_reporte': ''}, format='json')
+        self.assertEqual((r3.data['mes_reporte'], r3.data['mes_reporte_manual']), ('2026-11', False))
+
+    def test_mes_invalido(self):
+        r = self.client.post('/api/v1/facturacion/facturas/', {**self.base, 'mes_reporte': '2026-13'}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+
+class ImportarFlotaTest(APITestCase):
+    def test_mantenimiento_externo_con_factura_se_importa_una_sola_vez(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.flota.models import MovimientoVehiculo, Vehiculo
+        from apps.proveedores.models import Proveedor
+        user = crear_usuario('minerva_flota', 'superadmin')
+        v = Vehiculo.objects.create(nombre='Sierra', tipo='camioneta', marca='GMC', modelo='x', color='r', kilometraje_actual=1)
+        taller = Proveedor.objects.create(nombre='Taller Norte', tipo='servicio', created_by=user)
+        mov = MovimientoVehiculo.objects.create(
+            vehiculo=v, fecha='2026-11-10', concepto='Clutch', solicitado_por='x', motivo='y', registrado_por=user,
+            tipo_mantenimiento='externo', costo=1500, proveedor=taller, factura=SimpleUploadedFile('f.pdf', b'%PDF-1.4'))
+        MovimientoVehiculo.objects.create(  # sin factura: no aparece
+            vehiculo=v, fecha='2026-11-11', concepto='Frenos', solicitado_por='x', motivo='y', registrado_por=user,
+            tipo_mantenimiento='externo', costo=900, proveedor=taller)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(user)}')
+        lista = self.client.get('/api/v1/facturacion/importar/?modulo=flota')
+        self.assertEqual([i['id'] for i in lista.data], [mov.id])
+        r = self.client.post('/api/v1/facturacion/importar/', {'modulo': 'flota', 'ids': [mov.id]}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual((r.data[0]['modulo_origen'], r.data[0]['importe'], r.data[0]['concepto']), ('flota', '1500.00', 'Taller Norte'))
+        self.assertTrue(r.data[0]['archivo'])
+        self.client.post('/api/v1/facturacion/importar/', {'modulo': 'flota', 'ids': [mov.id]}, format='json')
+        self.assertEqual(Factura.objects.filter(modulo_origen='flota').count(), 1)
+
+
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class DuplicadosTest(APITestCase):
+    def setUp(self):
+        self.minerva = crear_usuario('minerva_dup', 'superadmin')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.minerva)}')
+
+    def _subir(self, numero='A-1', importe='500.00', contenido=b'foto-uno', concepto='Ferretería', **extra):
+        return self.client.post('/api/v1/facturacion/facturas/', {
+            'numero_factura': numero, 'fecha': '2026-05-10', 'concepto': concepto, 'importe': importe,
+            'archivo': SimpleUploadedFile('f.pdf', contenido), **extra,
+        }, format='multipart')
+
+    def test_mismo_archivo_se_bloquea_aun_con_motivo(self):
+        self.assertEqual(self._subir().status_code, 201)
+        r = self._subir(numero='B-2', motivo_no_duplicado='insisto')
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.data['nivel'], 'bloqueo')
+        self.assertEqual(Factura.objects.count(), 1)
+
+    def test_importe_parecido_avisa_y_pasa_con_motivo(self):
+        self._subir()
+        r = self._subir(numero='B-2', contenido=b'otra')
+        self.assertEqual((r.status_code, r.data['nivel']), (409, 'aviso'))
+        r = self._subir(numero='B-2', contenido=b'otra', motivo_no_duplicado='Segunda carga del día')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self.client.get('/api/v1/facturacion/duplicados/').data, [])
+
+    def _mantenimiento(self, contenido):
+        from apps.flota.models import MovimientoVehiculo, Vehiculo
+
+        return MovimientoVehiculo.objects.create(
+            vehiculo=Vehiculo.objects.create(nombre='Ranger dup', kilometraje_actual=0), registrado_por=self.minerva,
+            tipo_mantenimiento='externo', solicitado_por='x',
+            concepto='Taller', motivo='x', costo='500.00', fecha='2026-05-11',
+            factura=SimpleUploadedFile('t.pdf', contenido),
+        )
+
+    def test_importacion_detecta_y_vincula(self):
+        factura_id = self._subir().data['id']
+        mov = self._mantenimiento(b'foto-uno')
+        url = '/api/v1/facturacion/importar/'
+        item = self.client.get(url, {'modulo': 'flota'}).data[0]
+        self.assertEqual(item['posibles_duplicados'][0]['id'], factura_id)
+        self.assertEqual(self.client.post(url, {'modulo': 'flota', 'ids': [mov.id]}, format='json').status_code, 409)
+        r = self.client.post('/api/v1/facturacion/vincular/',
+                             {'factura': factura_id, 'modulo': 'flota', 'referencia_id': mov.id}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertTrue(self.client.get(url, {'modulo': 'flota'}).data[0]['ya_importada'])
+        self.assertEqual(self.client.post(url, {'modulo': 'flota', 'ids': [mov.id]}, format='json').data, [])
+        self.assertEqual(Factura.objects.count(), 1)
+
+    def test_relacion_advierte_y_unificar_conserva_la_referencia(self):
+        uno = self._subir().data['id']
+        dos = Factura.objects.create(
+            numero_factura='INV-9', fecha=date(2026, 5, 11), concepto='Ferretería', importe='500.00',
+            modulo_origen='inventario', referencia_id=9, registrado_por=self.minerva,
+        )
+        url = '/api/v1/facturacion/relaciones/generar/'
+        self.assertEqual(self.client.post(url, {'mes': '2026-05'}, format='json').status_code, 409)
+        self.assertEqual(self.client.post(url, {'mes': '2026-05', 'confirmar': True}, format='json').status_code, 201)
+        r = self.client.post('/api/v1/facturacion/duplicados/',
+                             {'conservar': uno, 'otra': dos.id, 'accion': 'unificar'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Factura.objects.count(), 1)
+        self.assertEqual(factura_de('inventario', 9).id, uno)

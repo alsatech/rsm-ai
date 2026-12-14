@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    DuplicadosView,
     FacturaDetailView,
     FacturaListCreateView,
     FacturasPorMesView,
@@ -8,6 +9,7 @@ from .views import (
     ImportarFacturasView,
     RelacionMensualListView,
     ResumenFacturacionView,
+    VincularFacturaView,
 )
 
 urlpatterns = [
@@ -18,4 +20,6 @@ urlpatterns = [
     path('relaciones/generar/', GenerarRelacionView.as_view(), name='relacion-generar'),
     path('relaciones/', RelacionMensualListView.as_view(), name='relacion-list'),
     path('importar/', ImportarFacturasView.as_view(), name='facturacion-importar'),
+    path('vincular/', VincularFacturaView.as_view(), name='facturacion-vincular'),
+    path('duplicados/', DuplicadosView.as_view(), name='facturacion-duplicados'),
 ]

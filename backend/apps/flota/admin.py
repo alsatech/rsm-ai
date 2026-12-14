@@ -79,7 +79,7 @@ class MantenimientoTrailaAdmin(admin.ModelAdmin):
 
 @admin.register(MovimientoVehiculo)
 class MovimientoVehiculoAdmin(admin.ModelAdmin):
-    list_display = ('vehiculo', 'fecha', 'concepto', 'solicitado_por', 'requirio_compra', 'registrado_por')
-    list_filter = ('requirio_compra', 'vehiculo')
+    list_display = ('vehiculo', 'fecha', 'concepto', 'solicitado_por', 'uso_piezas', 'registrado_por')
+    list_filter = ('uso_piezas', 'vehiculo')
     search_fields = ('vehiculo__nombre', 'concepto', 'solicitado_por')
     raw_id_fields = ('vehiculo', 'registrado_por')

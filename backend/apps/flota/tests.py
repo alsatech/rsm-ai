@@ -1,4 +1,5 @@
 import io
+from decimal import Decimal
 
 from django.test import TestCase
 from django.utils import timezone
@@ -7,6 +8,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.inventario.models import CategoriaInventario, MovimientoInventario, Producto, Ubicacion
 from apps.proyectos.models import Proyecto
 from apps.users.models import User
 
@@ -896,7 +898,7 @@ class MovimientoVehiculoAPITest(APITestCase):
         self.vehiculo = crear_vehiculo()
         self.payload = {
             'vehiculo': self.vehiculo.id, 'fecha': '2026-12-01', 'concepto': 'Frenos',
-            'solicitado_por': 'Chino', 'motivo': 'Rechinaban', 'requirio_compra': False,
+            'solicitado_por': 'Chino', 'motivo': 'Rechinaban', 'uso_piezas': False,
         }
 
     def _post(self, user, **cambios):
@@ -908,10 +910,102 @@ class MovimientoVehiculoAPITest(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(MovimientoVehiculo.objects.get().registrado_por, self.admin)
 
-    def test_compra_requiere_piezas(self):
-        self.assertEqual(self._post(self.admin, requirio_compra=True).status_code, status.HTTP_400_BAD_REQUEST)
-        res = self._post(self.admin, requirio_compra=True, piezas='Balatas')
+    def _producto(self, ubicacion='taller', stock='5', codigo='TAL-900'):
+        cat, _ = CategoriaInventario.objects.get_or_create(nombre='Refacciones test')
+        ub, _ = Ubicacion.objects.get_or_create(nombre=ubicacion)
+        return Producto.objects.create(codigo=codigo, descripcion=f'Balata {codigo}', categoria=cat, ubicacion=ub, stock_actual=Decimal(stock))
+
+    def test_usar_piezas_exige_elegir_al_menos_una(self):
+        self.assertEqual(self._post(self.admin, uso_piezas=True).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_pieza_del_taller_descuenta_stock_y_crea_salida_ligada_al_vehiculo(self):
+        p = self._producto()
+        res = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': p.id, 'cantidad': '2'}])
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        p.refresh_from_db()
+        self.assertEqual(p.stock_actual, Decimal('3'))
+        salida = MovimientoInventario.objects.get()
+        self.assertEqual((salida.tipo, salida.cantidad, salida.vehiculo_id, salida.responsable), ('salida', Decimal('2'), self.vehiculo.id, self.admin))
+        self.assertEqual(res.data['piezas_usadas'][0]['codigo'], 'TAL-900')
+        self.assertEqual(MovimientoVehiculo.objects.get().piezas_usadas.get().movimiento_inventario, salida)
+
+    def test_piezas_repetidas_se_suman_y_se_valida_el_total_contra_el_stock(self):
+        p = self._producto(stock='3')
+        res = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': p.id, 'cantidad': '2'}, {'producto': p.id, 'cantidad': '2'}])
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        p.refresh_from_db()
+        self.assertEqual(p.stock_actual, Decimal('3'))
+        self.assertFalse(MovimientoVehiculo.objects.exists())  # todo se revierte
+        self.assertFalse(MovimientoInventario.objects.exists())
+
+    def test_falla_una_pieza_no_descuenta_ninguna(self):
+        ok, poco = self._producto(codigo='TAL-901'), self._producto(codigo='TAL-902', stock='1')
+        res = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': ok.id, 'cantidad': '1'}, {'producto': poco.id, 'cantidad': '5'}])
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        ok.refresh_from_db()
+        self.assertEqual(ok.stock_actual, Decimal('5'))
+        self.assertFalse(MovimientoVehiculo.objects.exists())
+
+    def test_solo_piezas_del_taller(self):
+        otra = self._producto(ubicacion='hangar', codigo='HNG-900')
+        res = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': otra.id, 'cantidad': '1'}])
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_sin_piezas_ignora_los_items(self):
+        p = self._producto()
+        res = self._post(self.admin, uso_piezas=False, piezas_items=[{'producto': p.id, 'cantidad': '1'}])
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        p.refresh_from_db()
+        self.assertEqual(p.stock_actual, Decimal('5'))
+
+    def test_piezas_ligadas_a_otro_vehiculo_se_rechazan_y_las_universales_o_propias_se_aceptan(self):
+        otro = crear_vehiculo(nombre='Otra camioneta')
+        ajena, propia, universal = self._producto(codigo='TAL-920'), self._producto(codigo='TAL-921'), self._producto(codigo='TAL-922')
+        ajena.vehiculos.add(otro)
+        propia.vehiculos.add(self.vehiculo, otro)
+        res = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': ajena.id, 'cantidad': '1'}])
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        ok = self._post(self.admin, uso_piezas=True, piezas_items=[{'producto': propia.id, 'cantidad': '1'}, {'producto': universal.id, 'cantidad': '1'}])
+        self.assertEqual(ok.status_code, status.HTTP_201_CREATED, ok.data)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.admin)}')
+        lista = self.client.get(f'/api/v1/flota/piezas-taller/?vehiculo={self.vehiculo.id}')
+        self.assertEqual(sorted(x['codigo'] for x in lista.data), ['TAL-921', 'TAL-922'])
+
+    def test_externo_exige_costo_y_proveedor_e_interno_los_ignora(self):
+        from apps.proveedores.models import Proveedor
+        taller = Proveedor.objects.create(nombre='Taller El Güero', tipo='servicio', created_by=self.admin)
+        self.assertEqual(self._post(self.admin, tipo_mantenimiento='externo').status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self._post(self.admin, tipo_mantenimiento='externo', costo='800').status_code, status.HTTP_400_BAD_REQUEST)
+        ok = self._post(self.admin, tipo_mantenimiento='externo', costo='800', proveedor=taller.id)
+        self.assertEqual(ok.status_code, status.HTTP_201_CREATED, ok.data)
+        self.assertEqual(ok.data['proveedor_nombre'], 'Taller El Güero')
+        interno = self._post(self.admin, tipo_mantenimiento='interno', costo='800', proveedor=taller.id)
+        self.assertEqual((interno.data['costo'], interno.data['proveedor']), (None, None))
+
+    def test_factura_se_agrega_despues_solo_en_externos(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from apps.proveedores.models import Proveedor
+        taller = Proveedor.objects.create(nombre='Mecánico Pepe', tipo='servicio', created_by=self.admin)
+        ext = self._post(self.admin, tipo_mantenimiento='externo', costo='500', proveedor=taller.id).data['id']
+        interno = self._post(self.admin).data['id']
+        archivo = lambda: SimpleUploadedFile('f.pdf', b'%PDF-1.4 x')  # noqa: E731
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.admin)}')
+        self.assertEqual(self.client.patch(f'{self.url}{interno}/', {'costo': '10', 'factura': archivo()}, format='multipart').status_code, 400)
+        r = self.client.patch(f'{self.url}{ext}/', {'factura': archivo()}, format='multipart')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(r.data['factura_url'])
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.campo)}')
+        self.assertEqual(self.client.patch(f'{self.url}{ext}/', {'costo': '1'}, format='json').status_code, 403)
+
+    def test_lista_de_piezas_del_taller(self):
+        self._producto(codigo='TAL-910')
+        self._producto(codigo='TAL-911', stock='0')   # sin stock: no aparece
+        self._producto(ubicacion='hangar', codigo='HNG-910')
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.admin)}')
+        res = self.client.get('/api/v1/flota/piezas-taller/')
+        self.assertEqual([x['codigo'] for x in res.data], ['TAL-910'])
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token(self.campo)}')
+        self.assertEqual(self.client.get('/api/v1/flota/piezas-taller/').status_code, status.HTTP_403_FORBIDDEN)
 
     def test_campo_no_registra(self):
         self.assertEqual(self._post(self.campo).status_code, status.HTTP_403_FORBIDDEN)

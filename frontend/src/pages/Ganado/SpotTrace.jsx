@@ -19,6 +19,7 @@ import CapaCercas from '../../components/mapa/CapaCercas'
 import { CERCAS_RANCHO } from '../../constants/cercasRancho'
 import { useCercasVisibles } from '../../hooks/useCercasVisibles'
 import { useToast } from '../../hooks/useToast'
+import { distanciaALinea, distanciaMetros } from '../../utils/geo'
 
 const CENTER = [29.515, -101.545]
 const ZOOM = 12
@@ -135,7 +136,25 @@ function AjustarVista({ clave, puntos }) {
   return null
 }
 
-function DetallePosicion({ posicion }) {
+function textoDistancia(metros) {
+  return metros < 1000 ? `${Math.round(metros)} m` : `${(metros / 1000).toFixed(1)} km`
+}
+
+function masCercano(elementos, medir) {
+  return elementos.reduce((mejor, elemento) => {
+    const metros = medir(elemento)
+    return !mejor || metros < mejor.metros ? { elemento, metros } : mejor
+  }, null)
+}
+
+// El perímetro se excluye: la popup ya indica si está dentro o fuera.
+const CERCAS_INTERNAS = CERCAS_RANCHO.filter((c) => c.nombre !== 'SantaMargarita')
+
+function DetallePosicion({ posicion, corraletas }) {
+  const punto = aLatLng(posicion)
+  const corraleta = masCercano(corraletas, (c) => distanciaMetros(punto, aLatLng(c)))
+  const cerca = masCercano(CERCAS_INTERNAS, (c) => distanciaALinea(punto, c.coordenadas))
+
   return (
     <Popup>
       <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px' }}>
@@ -143,6 +162,20 @@ function DetallePosicion({ posicion }) {
         Batería: {BATERIA_CONFIG[posicion.bateria]?.label ?? posicion.bateria}<br />
         Tipo: {posicion.message_type}<br />
         {posicion.dentro_perimetro ? 'Dentro del perímetro' : '⚠️ Fuera del perímetro'}
+        {corraleta && (
+          <>
+            <br />🐄 Corraleta más cercana: <b>{corraleta.elemento.nombre}</b> (a {textoDistancia(corraleta.metros)})
+          </>
+        )}
+        {cerca && (
+          <>
+            <br />
+            <span
+              style={{ display: 'inline-block', width: 10, height: 10, marginRight: 4, borderRadius: 2, border: '1px solid #0a0f0d', background: cerca.elemento.color }}
+            />
+            Cerca más cercana: <b>{cerca.elemento.nombre}</b> (a {textoDistancia(cerca.metros)})
+          </>
+        )}
       </span>
     </Popup>
   )
@@ -679,7 +712,7 @@ export default function SpotTrace() {
                 fillOpacity: 1,
               }}
             >
-              <DetallePosicion posicion={p} />
+              <DetallePosicion posicion={p} corraletas={corraletas} />
             </CircleMarker>
           ))}
 
@@ -688,7 +721,7 @@ export default function SpotTrace() {
               <Tooltip permanent direction="bottom" offset={[0, 10]} opacity={1}>
                 <span style={{ fontFamily: 'DM Sans, sans-serif', fontSize: '12px', fontWeight: 700 }}>RSM2026</span>
               </Tooltip>
-              <DetallePosicion posicion={puntoFinal} />
+              <DetallePosicion posicion={puntoFinal} corraletas={corraletas} />
             </Marker>
           )}
         </MapContainer>

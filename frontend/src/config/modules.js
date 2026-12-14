@@ -58,10 +58,11 @@ export const MODULOS = [
   },
   {
     id: 'personal',
-    nombre: 'Personal',
-    descripcion: 'Nómina y préstamos de trabajadores',
+    nombre: 'Recursos Humanos',
+    descripcion: 'Expedientes, incidencias, vacaciones y préstamos del personal',
     icono: '👤',
-    roles: ['superadmin'],
+    roles: ['administrador', 'superadmin'],
+    ruta: '/personal',
   },
   {
     id: 'minuta',

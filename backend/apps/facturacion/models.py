@@ -25,6 +25,10 @@ class Factura(models.Model):
     referencia_id = models.IntegerField(null=True, blank=True)
     referencia_descripcion = models.CharField(max_length=200, blank=True)
     mes_reporte = models.CharField(max_length=7, blank=True)
+    # True cuando el mes del reporte se eligió a mano (ej. factura de noviembre subida en diciembre): ya no sigue a `fecha`.
+    mes_reporte_manual = models.BooleanField(default=False)
+    # Huella del archivo para detectar que se subió dos veces el mismo.
+    archivo_hash = models.CharField(max_length=64, blank=True, db_index=True, editable=False)
     notas = models.TextField(blank=True)
     registrado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='facturas_registradas',
@@ -68,3 +72,30 @@ class RelacionMensual(models.Model):
 
     def __str__(self):
         return f'Relación {self.mes} — {self.numero_facturas} facturas (${self.total})'
+
+
+class VinculoFactura(models.Model):
+    """Compra o mantenimiento de otro módulo que corresponde a una factura ya registrada."""
+
+    factura = models.ForeignKey(Factura, on_delete=models.CASCADE, related_name='vinculos')
+    modulo = models.CharField(max_length=20, choices=Factura.ModuloOrigen.choices)
+    referencia_id = models.IntegerField()
+    descripcion = models.CharField(max_length=200, blank=True)
+    vinculado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['modulo', 'referencia_id'], name='un_vinculo_por_referencia')]
+
+
+class NoDuplicado(models.Model):
+    """Par de facturas parecidas que alguien revisó y marcó como distintas, con su motivo."""
+
+    factura_a = models.ForeignKey(Factura, on_delete=models.CASCADE, related_name='+')
+    factura_b = models.ForeignKey(Factura, on_delete=models.CASCADE, related_name='+')
+    motivo = models.CharField(max_length=300)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['factura_a', 'factura_b'], name='un_descarte_por_par')]

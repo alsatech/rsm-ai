@@ -3,9 +3,8 @@ import { Polygon, Polyline, Tooltip } from 'react-leaflet'
 import { CERCAS_RANCHO } from '../../constants/cercasRancho'
 
 const ESTILO_CERCA = {
-  color: '#FFA500',
   weight: 2,
-  opacity: 0.8,
+  opacity: 0.9,
   dashArray: null,
 }
 
@@ -19,7 +18,7 @@ export default function CapaCercas() {
       {CERCAS_RANCHO.map((cerca) => {
         const Forma = cerca.tipo === 'Polygon' ? Polygon : Polyline
         return (
-          <Forma key={cerca.nombre} positions={cerca.coordenadas} pathOptions={ESTILO_CERCA} interactive>
+          <Forma key={cerca.nombre} positions={cerca.coordenadas} pathOptions={{ ...ESTILO_CERCA, color: cerca.color }} interactive>
             <Tooltip sticky opacity={0.95} className="tooltip-cerca">
               {cerca.nombre}
             </Tooltip>

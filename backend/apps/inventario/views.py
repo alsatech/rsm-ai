@@ -155,7 +155,7 @@ class ProductoListCreateView(generics.ListCreateAPIView):
             raise
 
     def get_queryset(self):
-        qs = Producto.objects.select_related('categoria', 'ubicacion', 'grupo')
+        qs = Producto.objects.select_related('categoria', 'ubicacion', 'grupo').prefetch_related('vehiculos')
         p = self.request.query_params
 
         categoria = p.get('categoria')
@@ -218,7 +218,7 @@ class SiguienteCodigoProductoView(APIView):
 
 
 class ProductoDetailView(generics.RetrieveUpdateDestroyAPIView):
-    queryset = Producto.objects.select_related('categoria', 'ubicacion')
+    queryset = Producto.objects.select_related('categoria', 'ubicacion').prefetch_related('vehiculos')
     serializer_class = ProductoSerializer
 
     def get_permissions(self):

@@ -120,12 +120,14 @@ class ProductoSerializer(serializers.ModelSerializer):
     criticidad_display = serializers.CharField(source='get_criticidad_display', read_only=True)
     valor_stock = serializers.SerializerMethodField()
     es_alimento_personal = serializers.BooleanField(read_only=True)
+    vehiculos = serializers.PrimaryKeyRelatedField(many=True, queryset=Vehiculo.objects.all(), required=False)
+    vehiculos_detalle = serializers.SerializerMethodField()
 
     class Meta:
         model = Producto
         fields = (
             'id', 'codigo', 'descripcion', 'categoria', 'categoria_detalle', 'ubicacion', 'ubicacion_detalle',
-            'grupo', 'grupo_detalle',
+            'grupo', 'grupo_detalle', 'vehiculos', 'vehiculos_detalle',
             'unidad_medida', 'unidad_medida_display', 'stock_actual', 'stock_minimo', 'estado_stock',
             'costo_unitario', 'criticidad', 'criticidad_display', 'valor_stock',
             'clase_abc', 'score_abc', 'clasificado_en', 'es_alimento_personal',
@@ -147,6 +149,13 @@ class ProductoSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(mensaje_codigo_duplicado(existente))
         return value
 
+    def get_vehiculos_detalle(self, obj):
+        return [{'id': v.id, 'nombre': v.nombre} for v in obj.vehiculos.all()]
+
+    def _validar_vehiculos(self, attrs, ubicacion):
+        if attrs.get('vehiculos') and ubicacion is not None and ubicacion.nombre != Ubicacion.Nombre.TALLER:
+            raise serializers.ValidationError({'vehiculos': 'Solo los productos del Taller se ligan a vehículos.'})
+
     def validate(self, attrs):
         if self.instance is not None:
             ubicacion = attrs.get('ubicacion')
@@ -154,8 +163,10 @@ class ProductoSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'ubicacion': 'Un producto no puede cambiar de ubicación; da de alta uno nuevo en la otra.'}
                 )
+            self._validar_vehiculos(attrs, self.instance.ubicacion)
             return attrs
         ubicacion, codigo = attrs.get('ubicacion'), attrs.get('codigo')
+        self._validar_vehiculos(attrs, ubicacion)
         if ubicacion is not None and codigo and not ubicacion.codigo_valido(codigo):
             raise serializers.ValidationError(
                 {'codigo': f'El código de {ubicacion} debe tener el formato {ubicacion.prefijo}-001.'}

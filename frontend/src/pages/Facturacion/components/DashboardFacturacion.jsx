@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { generarRelacion, getFacturasPorMes, getRelaciones } from '../../../api/facturacion'
 import { useAuth } from '../../../hooks/useAuth'
+import { useConfirm } from '../../../hooks/useConfirm'
 import { useToast } from '../../../hooks/useToast'
 import {
   MODULO_ORIGEN_ICONOS,
@@ -28,6 +29,7 @@ function descargarBlob(url, nombreArchivo) {
 export default function DashboardFacturacion() {
   const { user } = useAuth()
   const { showToast } = useToast()
+  const confirm = useConfirm()
   const [mes, setMes] = useState(mesActualISO)
   const [facturas, setFacturas] = useState([])
   const [relaciones, setRelaciones] = useState([])
@@ -61,14 +63,19 @@ export default function DashboardFacturacion() {
   ).sort((a, b) => b[1] - a[1])
   const maxDesglose = Math.max(...desglose.map(([, v]) => v), 1)
 
-  const handleGenerar = async () => {
+  const handleGenerar = async (confirmar = false) => {
     setGenerando(true)
     try {
-      const { data } = await generarRelacion(mes)
+      const { data } = await generarRelacion(mes, confirmar)
       await descargarBlob(data.archivo_excel, `Relacion_${mes}_RSM.xlsx`)
       showToast(`✅ Relación de ${formatMesLabel(mes)} generada — ${data.numero_facturas} facturas`, 'exito')
       cargar()
     } catch (err) {
+      if (err?.response?.status === 409) {
+        const ok = await confirm({ titulo: 'Posibles duplicados', mensaje: err.response.data.detail, confirmText: 'Generar de todas formas', cancelText: 'Revisar primero', variante: 'peligro' })
+        if (ok) await handleGenerar(true)
+        return
+      }
       showToast(err?.response?.data?.detail || 'No se pudo generar la relación.', 'error')
     } finally {
       setGenerando(false)
@@ -138,7 +145,7 @@ export default function DashboardFacturacion() {
           {esSuperadmin && (
             <button
               type="button"
-              onClick={handleGenerar}
+              onClick={() => handleGenerar()}
               disabled={generando || facturas.length === 0}
               style={{ minHeight: '56px' }}
               className="w-full rounded-xl bg-accent text-base font-bold text-highlight transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"

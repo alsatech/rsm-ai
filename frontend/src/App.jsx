@@ -9,6 +9,7 @@ import Hidraulica from './pages/Hidraulica'
 import Inventario from './pages/Inventario'
 import Login from './pages/Login'
 import Minuta from './pages/Minuta'
+import Personal from './pages/Personal'
 import Pendientes from './pages/Pendientes'
 import Proveedores from './pages/Proveedores'
 import Proyectos from './pages/Proyectos'
@@ -86,6 +87,14 @@ function App() {
         element={
           <ProtectedRoute roles={['administrador', 'superadmin']}>
             <Facturacion />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/personal"
+        element={
+          <ProtectedRoute roles={['administrador', 'superadmin']}>
+            <Personal />
           </ProtectedRoute>
         }
       />

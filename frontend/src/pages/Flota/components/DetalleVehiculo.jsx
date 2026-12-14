@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   crearAdvertenciaChecklist,
   crearCambioAceite,
+  actualizarCostoMovimiento,
   crearMovimientoVehiculo,
   getAlertasFlota,
   getCambiosAceite,
@@ -128,15 +129,26 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
   }
 
   // Devuelve true si se guardó, para que el formulario solo se limpie en ese caso.
-  const handleRegistrarMovimiento = async (payload) => {
+  const handleRegistrarMovimiento = async (payload, archivo) => {
     setGuardando(true)
     try {
-      await crearMovimientoVehiculo({ ...payload, vehiculo: id })
-      showToast('✅ Movimiento registrado', 'exito')
+      const { data } = await crearMovimientoVehiculo({ ...payload, vehiculo: id })
+      if (archivo) {
+        const fd = new FormData()
+        fd.append('factura', archivo)
+        try {
+          await actualizarCostoMovimiento(data.id, fd)
+        } catch {
+          showToast('El mantenimiento se guardó, pero la factura no se pudo subir. Súbela desde el registro.', 'alerta')
+        }
+      }
+      showToast('✅ Mantenimiento registrado', 'exito')
       cargar()
       return true
-    } catch {
-      showToast('No se pudo registrar el movimiento.', 'error')
+    } catch (err) {
+      const d = err?.response?.data
+      const detalle = d?.piezas_items ?? d?.detail
+      showToast((Array.isArray(detalle) ? detalle[0] : typeof detalle === 'string' ? detalle : null) || 'No se pudo registrar el mantenimiento.', 'error')
       return false
     } finally {
       setGuardando(false)
@@ -329,11 +341,13 @@ export default function DetalleVehiculo({ id, onVolver, onNuevoChecklist, onNuev
       </div>
 
       <div className="glass-card flota-fade-in rounded-2xl p-4" style={{ animationDelay: '85ms' }}>
-        <h2 className="mb-3 font-bold text-flotafg">Movimientos de mantenimiento</h2>
+        <h2 className="mb-3 font-bold text-flotafg">Registro de mantenimiento</h2>
         <BitacoraMovimientos
+          vehiculoId={id}
           movimientos={movimientos}
           puedeRegistrar={puedeRegistrarCambioAceite}
           onRegistrar={handleRegistrarMovimiento}
+          onActualizado={cargar}
           guardando={guardando}
         />
       </div>

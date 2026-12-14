@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { deleteFactura, getFacturas } from '../../../api/facturacion'
 import { useConfirm } from '../../../hooks/useConfirm'
 import { useToast } from '../../../hooks/useToast'
-import { MODULO_ORIGEN_ICONOS, MODULO_ORIGEN_LABELS, MODULO_ORIGEN_OPCIONES, formatFecha, formatMoneda } from '../constants'
+import { MODULO_ORIGEN_ICONOS, MODULO_ORIGEN_LABELS, MODULO_ORIGEN_OPCIONES, formatFecha, formatMesLabel, formatMoneda } from '../constants'
 import FormularioFactura from './FormularioFactura'
 
 const inputClass =
@@ -120,7 +120,7 @@ export default function ListaFacturas() {
             <tbody>
               {facturas.map((f) => (
                 <tr key={f.id} className="border-t border-border">
-                  <td className="whitespace-nowrap px-4 py-3 text-text">{formatFecha(f.fecha)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-text">{formatFecha(f.fecha)}{f.mes_reporte_manual && <span className="ml-1 text-xs text-highlight" title="Mes de reporte distinto a la fecha">→ {formatMesLabel(f.mes_reporte)}</span>}</td>
                   <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-text-secondary">{f.numero_factura}</td>
                   <td className="px-4 py-3 text-text">{f.concepto}</td>
                   <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-text">{formatMoneda(f.importe)}</td>
